@@ -1008,6 +1008,48 @@
     </div>
   </div>
 
+  <!-- Custom Notification Modal (Replaces native alert) -->
+  <div id="customNotifyModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="customNotifyTitle">
+    <div class="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden">
+      <div id="customNotifyHeader" class="px-5 py-3.5 bg-[#1b5e3a] text-white flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <span id="customNotifyIcon" class="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center text-xs font-bold">✓</span>
+          <h3 id="customNotifyTitle" class="text-sm font-bold tracking-wide">Notification</h3>
+        </div>
+        <button type="button" id="customNotifyCloseBtn" class="text-white/80 hover:text-white text-lg font-bold leading-none px-1">&times;</button>
+      </div>
+
+      <div class="p-5 space-y-3">
+        <p id="customNotifyMessage" class="text-xs text-slate-700 leading-relaxed whitespace-pre-line"></p>
+
+        <div id="customNotifyCodeBox" class="hidden rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">Control Number</span>
+            <code id="customNotifyCodeValue" class="text-xs font-bold text-[#217346]"></code>
+          </div>
+          <button type="button" id="customNotifyCopyBtn" class="px-2.5 py-1 rounded border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+            Copy
+          </button>
+        </div>
+
+        <div id="customNotifyLinks" class="hidden flex flex-wrap gap-2 pt-1">
+          <a id="customNotifyDocLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-emerald-50 text-[#217346] border border-emerald-200 text-xs font-semibold hover:bg-emerald-100">
+            Open Google Doc
+          </a>
+          <a id="customNotifyPdfLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold hover:bg-blue-100">
+            Open PDF
+          </a>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end">
+        <button type="button" id="customNotifyOkBtn" class="px-4 py-1.5 rounded-lg bg-[#217346] text-white text-xs font-semibold hover:bg-[#195a36]">
+          OK
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Loading Overlay -->
   <div id="loadingOverlay" class="fixed inset-0 z-50 hidden bg-slate-900/50 items-center justify-center">
     <div class="bg-white rounded-xl px-6 py-4 shadow-xl border border-slate-200 flex items-center gap-3">
@@ -1016,6 +1058,120 @@
     </div>
   </div>
 
+  <script>
+    (() => {
+      const modal = document.getElementById('customNotifyModal');
+      const header = document.getElementById('customNotifyHeader');
+      const iconEl = document.getElementById('customNotifyIcon');
+      const titleEl = document.getElementById('customNotifyTitle');
+      const messageEl = document.getElementById('customNotifyMessage');
+      const codeBox = document.getElementById('customNotifyCodeBox');
+      const codeVal = document.getElementById('customNotifyCodeValue');
+      const copyBtn = document.getElementById('customNotifyCopyBtn');
+      const linksBox = document.getElementById('customNotifyLinks');
+      const docLink = document.getElementById('customNotifyDocLink');
+      const pdfLink = document.getElementById('customNotifyPdfLink');
+      const okBtn = document.getElementById('customNotifyOkBtn');
+      const closeBtn = document.getElementById('customNotifyCloseBtn');
+
+      let resolveModal = null;
+
+      const STYLES = {
+        success: { headerBg: 'bg-[#1b5e3a]', okBg: 'bg-[#217346] hover:bg-[#195a36]', icon: '✓', title: 'Success' },
+        error:   { headerBg: 'bg-rose-700',  okBg: 'bg-rose-600 hover:bg-rose-700',   icon: '!', title: 'Error' },
+        warning: { headerBg: 'bg-amber-600', okBg: 'bg-amber-600 hover:bg-amber-700', icon: '⚠', title: 'Notice' },
+        info:    { headerBg: 'bg-blue-700',  okBg: 'bg-blue-700 hover:bg-blue-800',   icon: 'i', title: 'Information' }
+      };
+
+      function closeCustomModal() {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+        if (typeof resolveModal === 'function') {
+          const done = resolveModal;
+          resolveModal = null;
+          done(true);
+        }
+      }
+
+      function showCustomModal(options = {}) {
+        const opts = typeof options === 'string' ? { message: options } : options;
+        const msg = String(opts.message ?? '');
+        const type = opts.type || (
+          /error|failed|invalid|missing|unable|not found/i.test(msg) ? 'error' :
+          /warning|please|select|required/i.test(msg) ? 'warning' : 'success'
+        );
+        const cfg = STYLES[type] || STYLES.success;
+
+        const extractedCtrl = !opts.controlNumber
+          ? (msg.match(/Control\s*#?\s*:?\s*([A-Z0-9_-]+)/i)?.[1] || '')
+          : '';
+        const controlNumber = opts.controlNumber || extractedCtrl;
+
+        header.className = `px-5 py-3.5 text-white flex items-center justify-between ${cfg.headerBg}`;
+        okBtn.className = `px-4 py-1.5 rounded-lg text-white text-xs font-semibold ${cfg.okBg}`;
+        iconEl.textContent = opts.icon || cfg.icon;
+        titleEl.textContent = opts.title || (controlNumber ? 'Contract Generated' : cfg.title);
+        messageEl.textContent = msg;
+
+        if (controlNumber) {
+          codeVal.textContent = controlNumber;
+          copyBtn.textContent = 'Copy';
+          codeBox.classList.remove('hidden');
+        } else {
+          codeBox.classList.add('hidden');
+          codeVal.textContent = '';
+        }
+
+        const hasDoc = Boolean(opts.docUrl);
+        const hasPdf = Boolean(opts.pdfUrl);
+        if (hasDoc || hasPdf) {
+          linksBox.classList.remove('hidden');
+          docLink.classList.toggle('hidden', !hasDoc);
+          pdfLink.classList.toggle('hidden', !hasPdf);
+          if (hasDoc) docLink.href = opts.docUrl;
+          if (hasPdf) pdfLink.href = opts.pdfUrl;
+        } else {
+          linksBox.classList.add('hidden');
+        }
+
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        okBtn.focus();
+
+        return new Promise((resolve) => {
+          resolveModal = resolve;
+        });
+      }
+
+      copyBtn.addEventListener('click', async () => {
+        const text = codeVal.textContent.trim();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+        } catch (_) {
+          copyBtn.textContent = 'Copy failed';
+        }
+      });
+
+      okBtn.addEventListener('click', closeCustomModal);
+      closeBtn.addEventListener('click', closeCustomModal);
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeCustomModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+          closeCustomModal();
+        }
+      });
+
+      window.showCustomModal = showCustomModal;
+      window.alert = (message) => {
+        showCustomModal({ message: String(message ?? '') });
+      };
+    })();
+  </script>
   <script src="script.js"></script>
 </body>
 </html>

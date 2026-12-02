@@ -54,6 +54,22 @@ let activeTab = RESERVATION_TAB;
 let recordsByTab = {};
 let reservationCacheByRecord = {};
 let confirmResolver = null;
+let isBusy = false;
+
+function notifyUser(options) {
+  setLoading(false);
+  const notifyEl = document.getElementById('customNotifyModal');
+  if (notifyEl) {
+    notifyEl.classList.remove('z-50');
+    notifyEl.classList.add('z-[60]');
+  }
+  if (typeof window.showCustomModal === 'function') {
+    return window.showCustomModal(options);
+  }
+  const msg = typeof options === 'string' ? options : (options?.message || '');
+  alert(msg);
+  return Promise.resolve(true);
+}
 
 function createEmptyTabsMap() {
   const map = {};
@@ -67,9 +83,11 @@ function setLoading(show, message = 'Processing...') {
   if (textEl) textEl.textContent = message;
   if (!overlay) return;
   if (show) {
+    isBusy = true;
     overlay.classList.remove('hidden');
     overlay.classList.add('flex');
   } else {
+    isBusy = false;
     overlay.classList.add('hidden');
     overlay.classList.remove('flex');
   }
@@ -87,6 +105,7 @@ function setSyncBadge(label, tone = 'ok') {
 }
 
 function showConfirmModal(title, message, proceedLabel = 'Proceed') {
+  setLoading(false);
   return new Promise((resolve) => {
     confirmResolver = resolve;
     document.getElementById('confirmModalTitle').textContent = title;
@@ -161,7 +180,13 @@ async function syncAllFromSheet(silent = false) {
   } catch (err) {
     console.error(err);
     setSyncBadge('Offline / Local Cache', 'warn');
-    if (!silent) alert('Could not sync from Sheet: ' + err.message);
+    if (!silent) {
+      await notifyUser({
+        type: 'error',
+        title: 'Sync Failed',
+        message: 'Could not sync from Sheet: ' + err.message
+      });
+    }
   } finally {
     if (!silent) setLoading(false);
   }
@@ -246,7 +271,6 @@ function renderTable() {
   const searchVal = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
   const rows = recordsByTab[activeTab] || [];
 
-  // 1. RESERVATION TAB
   if (activeTab === RESERVATION_TAB) {
     thead.innerHTML = `
       <tr>
@@ -351,7 +375,6 @@ function renderTable() {
     return;
   }
 
-  // 2. RENEWAL TAB
   if (activeTab === RENEWAL_TAB) {
     thead.innerHTML = `
       <tr>
@@ -469,7 +492,6 @@ function renderTable() {
     return;
   }
 
-  // 3. PROPERTY LEASE CONTRACT TABS
   thead.innerHTML = `
     <tr>
       <th>Row</th>
@@ -505,7 +527,7 @@ function renderTable() {
         rec.propertyRep,
         rec.status,
         rec.dateSent
-      ].join(' ').toLowerCase();
+      ].join(' ').toLowerCase().includes(searchVal);
       return hay.includes(searchVal);
     });
 
@@ -711,6 +733,7 @@ function collectRenewalFormRecord() {
 }
 
 window.generateRenewalDoc = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
   if (!row) return;
 
@@ -737,19 +760,37 @@ window.generateRenewalDoc = async function(idx) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Renewal Letter Generated', 'ok');
-    alert(`Lease Renewal Letter generated for ${row.fullName} (Control #: ${row.controlNumber}).`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Lease Renewal Generated',
+      message: `Lease Renewal Letter generated for ${row.fullName}.`,
+      controlNumber: row.controlNumber,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Lease Renewal generation failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Renewal Generation Failed',
+      message: 'Lease Renewal generation failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 };
 
 window.insertRenewalRepSignature = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
   if (!row) return;
   if (!row.docUrl) {
-    alert('Generate the Lease Renewal Letter first before inserting a signature.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Generate the Lease Renewal Letter first before inserting a signature.'
+    });
     return;
   }
   const repName = row.representative || row.propertyRep || prompt('Enter Representative name (e.g. Property Representative Gray or Marla):', '');
@@ -767,23 +808,44 @@ window.insertRenewalRepSignature = async function(idx) {
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    alert(`Signature of ${row.representative} inserted into ${row.fullName}'s Lease Renewal Letter!`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Signature Inserted',
+      message: `Signature of ${row.representative} inserted into ${row.fullName}'s Lease Renewal Letter!`,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Signature insertion failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Signature Failed',
+      message: 'Signature insertion failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 };
 
 window.emailRenewalContract = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
   if (!row) return;
   if (!row.email) {
-    alert('Tenant email address is missing for this renewal.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Missing Email Address',
+      message: 'Tenant email address is missing for this renewal.'
+    });
     return;
   }
   if (!row.docUrl && !row.pdfUrl) {
-    alert('Generate the Lease Renewal Letter first before emailing.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Generate the Lease Renewal Letter first before emailing.'
+    });
     return;
   }
 
@@ -799,9 +861,19 @@ window.emailRenewalContract = async function(idx) {
     saveStorage();
     renderTabsBar();
     renderTable();
-    alert(`Lease Renewal Letter emailed to ${row.email} and marked as Sent.`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Renewal Letter Emailed',
+      message: `Lease Renewal Letter emailed to ${row.email} and marked as Sent.`
+    });
   } catch (err) {
-    alert('Email failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Email Failed',
+      message: 'Email failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1105,6 +1177,7 @@ window.convertReservationToContract = function(idx) {
 };
 
 window.generateReservationDoc = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
   if (!row) return;
 
@@ -1132,19 +1205,37 @@ window.generateReservationDoc = async function(idx) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Reservation Doc Generated', 'ok');
-    alert(`Reservation Contract generated for ${row.fullName} (Control #: ${row.controlNumber}).`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Reservation Contract Generated',
+      message: `Reservation Contract generated for ${row.fullName}.`,
+      controlNumber: row.controlNumber,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Reservation Contract generation failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Reservation Generation Failed',
+      message: 'Reservation Contract generation failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 };
 
 window.insertReservationRepSignature = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
   if (!row) return;
   if (!row.docUrl) {
-    alert('Generate the Reservation Contract first before inserting a signature.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Generate the Reservation Contract first before inserting a signature.'
+    });
     return;
   }
   const repName = row.authorizedRepresentative || prompt('Enter Authorized Representative (e.g. Property Representative Gray or Marla):', '');
@@ -1161,23 +1252,44 @@ window.insertReservationRepSignature = async function(idx) {
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    alert(`Signature of ${row.authorizedRepresentative} inserted into ${row.fullName}'s Reservation Contract!`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Signature Inserted',
+      message: `Signature of ${row.authorizedRepresentative} inserted into ${row.fullName}'s Reservation Contract!`,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Signature insertion failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Signature Failed',
+      message: 'Signature insertion failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 };
 
 window.emailReservationContract = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
   if (!row) return;
   if (!row.email) {
-    alert('Client email address is missing for this reservation.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Missing Email Address',
+      message: 'Client email address is missing for this reservation.'
+    });
     return;
   }
   if (!row.docUrl && !row.pdfUrl) {
-    alert('Generate the Reservation Contract first before emailing.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Generate the Reservation Contract first before emailing.'
+    });
     return;
   }
 
@@ -1192,9 +1304,19 @@ window.emailReservationContract = async function(idx) {
     saveStorage();
     renderTabsBar();
     renderTable();
-    alert(`Reservation Contract emailed to ${row.email}.`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Reservation Emailed',
+      message: `Reservation Contract emailed to ${row.email}.`
+    });
   } catch (err) {
-    alert('Email failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Email Failed',
+      message: 'Email failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1432,6 +1554,7 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
 }
 
 async function generateContractForIndex(idx, idAttachment = null) {
+  if (isBusy) return;
   const tab = activeTab;
   if (tab === RESERVATION_TAB) {
     await generateReservationDoc(idx);
@@ -1470,9 +1593,22 @@ async function generateContractForIndex(idx, idAttachment = null) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Contract Generated', 'ok');
-    alert(`Contract generated for ${row.fullName} (Control #: ${row.controlNumber}).`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Contract Generated',
+      message: `Contract generated for ${row.fullName}.`,
+      controlNumber: row.controlNumber,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Contract generation failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Generation Failed',
+      message: 'Contract generation failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1483,10 +1619,15 @@ window.generateRowContract = async function(idx) {
 };
 
 window.insertRowRepSignature = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[activeTab]?.[idx];
   if (!row) return;
   if (!row.docUrl) {
-    alert('Please generate the contract document first before inserting a signature.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Please generate the contract document first before inserting a signature.'
+    });
     return;
   }
   const repName = row.propertyRep || prompt('Enter Property Representative name (e.g. Property Representative Gray or Marla):', '');
@@ -1499,23 +1640,44 @@ window.insertRowRepSignature = async function(idx) {
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    alert(`Signature of ${row.propertyRep} inserted into ${row.fullName}'s contract!`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Signature Inserted',
+      message: `Signature of ${row.propertyRep} inserted into ${row.fullName}'s contract!`,
+      docUrl: row.docUrl,
+      pdfUrl: row.pdfUrl
+    });
   } catch (err) {
-    alert('Signature insertion failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Signature Failed',
+      message: 'Signature insertion failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 };
 
 window.emailRowContract = async function(idx) {
+  if (isBusy) return;
   const row = recordsByTab[activeTab]?.[idx];
   if (!row) return;
   if (!row.email) {
-    alert('Tenant email address is missing for this row.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Missing Email Address',
+      message: 'Tenant email address is missing for this row.'
+    });
     return;
   }
   if (!row.pdfUrl && !row.docUrl) {
-    alert('Please generate the contract PDF first before emailing.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Document Required',
+      message: 'Please generate the contract PDF first before emailing.'
+    });
     return;
   }
 
@@ -1527,9 +1689,19 @@ window.emailRowContract = async function(idx) {
     saveStorage();
     renderTabsBar();
     renderTable();
-    alert(`Contract emailed to ${row.email} and marked as Sent.`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Contract Emailed',
+      message: `Contract emailed to ${row.email} and marked as Sent.`
+    });
   } catch (err) {
-    alert('Email failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Email Failed',
+      message: 'Email failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1562,10 +1734,15 @@ window.deleteRowRecord = async function(idx) {
 };
 
 async function fetchReservationForCurrentForm() {
+  if (isBusy) return;
   const fullName = document.getElementById('fullName').value.trim();
   const unitNo = document.getElementById('unitNo').value.trim();
   if (!fullName || !unitNo) {
-    alert('Enter both Full Name and Unit No. first to fetch reservation details.');
+    await notifyUser({
+      type: 'warning',
+      title: 'Missing Information',
+      message: 'Enter both Full Name and Unit No. first to fetch reservation details.'
+    });
     return;
   }
 
@@ -1574,7 +1751,12 @@ async function fetchReservationForCurrentForm() {
     const data = await callBackend({ action: 'fetchReservationData', fullName, unitNo });
     const info = data.reservation;
     if (!info || !info.matched) {
-      alert(info?.message || 'No matching reservation record found.');
+      setLoading(false);
+      await notifyUser({
+        type: 'info',
+        title: 'No Reservation Match',
+        message: info?.message || 'No matching reservation record found.'
+      });
       return;
     }
 
@@ -1590,13 +1772,19 @@ async function fetchReservationForCurrentForm() {
       `Matched (${info.matchType}): Fee ₱${Number(info.reservationFee || 0).toLocaleString()} | Res. Non-Refundable: ${info.reservNonRefundableOn || 'N/A'} | Move-In: ${info.targetMoveInDate || 'N/A'} | Days Before Move-In: ${info.daysBeforeMoveIn ?? 'N/A'}`;
     banner.classList.remove('hidden');
   } catch (err) {
-    alert('Reservation fetch error: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Lookup Failed',
+      message: 'Reservation fetch error: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
 }
 
 async function generatePendingAuditReport() {
+  if (isBusy) return;
   const propTarget = activeTab === RESERVATION_TAB ? 'ECO 888' : activeTab;
   setLoading(true, `Generating Audit Report PDF for ${propTarget}...`);
   try {
@@ -1608,9 +1796,20 @@ async function generatePendingAuditReport() {
     if (res.reportUrl) {
       window.open(res.reportUrl, '_blank', 'noopener');
     }
-    alert(`Audit Report PDF saved in "${res.folderName}" (${res.pendingCount} pending record(s)).`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Audit Report Generated',
+      message: `Audit Report PDF saved in "${res.folderName}" (${res.pendingCount} pending record(s)).`,
+      pdfUrl: res.reportUrl || ''
+    });
   } catch (err) {
-    alert('Audit report generation failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Audit Report Failed',
+      message: 'Audit report generation failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1619,7 +1818,11 @@ async function generatePendingAuditReport() {
 function exportCurrentTabCsv() {
   const rows = recordsByTab[activeTab] || [];
   if (!rows.length) {
-    alert(`No records in ${activeTab} to export.`);
+    notifyUser({
+      type: 'warning',
+      title: 'Nothing to Export',
+      message: `No records in ${activeTab} to export.`
+    });
     return;
   }
   const headers = Object.keys(rows[0]).filter(k => k !== 'checklist' && k !== 'addons');
@@ -1637,6 +1840,7 @@ function exportCurrentTabCsv() {
 }
 
 async function pushCurrentTabToSheet() {
+  if (isBusy) return;
   const rows = recordsByTab[activeTab] || [];
   setLoading(true, `Pushing ${rows.length} record(s) from ${activeTab} to Master Sheet...`);
   try {
@@ -1645,9 +1849,19 @@ async function pushCurrentTabToSheet() {
       contractsByProperty: { [activeTab]: rows }
     });
     await syncAllFromSheet(true);
-    alert(`Pushed ${activeTab} records to Google Sheet.`);
+    setLoading(false);
+    await notifyUser({
+      type: 'success',
+      title: 'Sheet Updated',
+      message: `Pushed ${activeTab} records to Google Sheet.`
+    });
   } catch (err) {
-    alert('Push to sheet failed: ' + err.message);
+    setLoading(false);
+    await notifyUser({
+      type: 'error',
+      title: 'Push Failed',
+      message: 'Push to sheet failed: ' + err.message
+    });
   } finally {
     setLoading(false);
   }
@@ -1703,12 +1917,12 @@ function bindEvents() {
   document.getElementById('closeRenModalBtn')?.addEventListener('click', closeRenewalModal);
   document.getElementById('cancelRenModalBtn')?.addEventListener('click', closeRenewalModal);
 
-  // Renewal Form property <-> property address sync & submission
   document.getElementById('renProperty')?.addEventListener('change', syncRenewalPropertyAddress);
   document.getElementById('renPropertyAddress')?.addEventListener('change', syncRenewalPropertyFromAddress);
 
   document.getElementById('renewalForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isBusy) return;
     const record = collectRenewalFormRecord();
     const editIdxStr = document.getElementById('renEditingRowIndex').value;
     setLoading(true, 'Saving renewal record to RENEWAL tab...');
@@ -1716,13 +1930,19 @@ function bindEvents() {
       await saveRecordToTab(RENEWAL_TAB, record, editIdxStr);
       closeRenewalModal();
     } catch (err) {
-      alert('Failed to save renewal record: ' + err.message);
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save Failed',
+        message: 'Failed to save renewal record: ' + err.message
+      });
     } finally {
       setLoading(false);
     }
   });
 
   document.getElementById('saveAndGenerateRenewalBtn')?.addEventListener('click', async () => {
+    if (isBusy) return;
     const form = document.getElementById('renewalForm');
     if (!form || !form.reportValidity()) return;
 
@@ -1732,15 +1952,20 @@ function bindEvents() {
     try {
       const savedIdx = await saveRecordToTab(RENEWAL_TAB, record, editIdxStr);
       closeRenewalModal();
+      setLoading(false);
       await generateRenewalDoc(savedIdx);
     } catch (err) {
-      alert('Failed to save & generate renewal letter: ' + err.message);
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save & Generate Failed',
+        message: 'Failed to save & generate renewal letter: ' + err.message
+      });
     } finally {
       setLoading(false);
     }
   });
 
-  // Switch directly to Renewal Form when "Renewal" is selected in New Contract Form
   document.getElementById('tenantStatus')?.addEventListener('change', (e) => {
     if (e.target.value === 'Renewal') {
       const prefill = {
@@ -1775,6 +2000,7 @@ function bindEvents() {
 
   document.getElementById('reservationForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isBusy) return;
     const record = collectReservationRecord();
     const editIdxStr = document.getElementById('resEditingRowIndex').value;
     const idAttachment = await readFileAttachment('resIdUpload');
@@ -1794,13 +2020,19 @@ function bindEvents() {
       await saveRecordToTab(RESERVATION_TAB, record, editIdxStr);
       closeReservationModal();
     } catch (err) {
-      alert('Failed to save reservation: ' + err.message);
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save Failed',
+        message: 'Failed to save reservation: ' + err.message
+      });
     } finally {
       setLoading(false);
     }
   });
 
   document.getElementById('saveAndGenerateReservationBtn').addEventListener('click', async () => {
+    if (isBusy) return;
     const form = document.getElementById('reservationForm');
     if (!form.reportValidity()) return;
 
@@ -1822,9 +2054,15 @@ function bindEvents() {
       }
       const savedIdx = await saveRecordToTab(RESERVATION_TAB, record, editIdxStr);
       closeReservationModal();
+      setLoading(false);
       await generateReservationDoc(savedIdx);
     } catch (err) {
-      alert('Failed to save & generate reservation contract: ' + err.message);
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save & Generate Failed',
+        message: 'Failed to save & generate reservation contract: ' + err.message
+      });
     } finally {
       setLoading(false);
     }
@@ -1833,9 +2071,14 @@ function bindEvents() {
   document.getElementById('searchInput').addEventListener('input', renderTable);
 
   document.getElementById('quickGenerateSelectedBtn').addEventListener('click', async () => {
+    if (isBusy) return;
     const rows = recordsByTab[activeTab] || [];
     if (!rows.length) {
-      alert(`No records in ${activeTab} to generate.`);
+      await notifyUser({
+        type: 'warning',
+        title: 'No Records Found',
+        message: `No records in ${activeTab} to generate.`
+      });
       return;
     }
     await generateContractForIndex(rows.length - 1, null);
@@ -1854,18 +2097,27 @@ function bindEvents() {
 
   document.getElementById('contractForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isBusy) return;
     const record = collectFormRecord();
     const editIdxStr = document.getElementById('editingRowIndex').value;
     setLoading(true, 'Saving contract to ledger...');
     try {
       await saveRecordToTab(record.property, record, editIdxStr);
       closeContractModal();
+    } catch (err) {
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save Failed',
+        message: 'Failed to save contract: ' + err.message
+      });
     } finally {
       setLoading(false);
     }
   });
 
   document.getElementById('saveAndGenerateBtn').addEventListener('click', async () => {
+    if (isBusy) return;
     const form = document.getElementById('contractForm');
     if (!form.reportValidity()) return;
     const record = collectFormRecord();
@@ -1873,13 +2125,26 @@ function bindEvents() {
     const idAttachment = await readFileAttachment('idFileInput');
 
     setLoading(true, 'Saving record and preparing contract...');
-    const savedIdx = await saveRecordToTab(record.property, record, editIdxStr);
-    closeContractModal();
-    await generateContractForIndex(savedIdx, idAttachment);
+    try {
+      const savedIdx = await saveRecordToTab(record.property, record, editIdxStr);
+      closeContractModal();
+      setLoading(false);
+      await generateContractForIndex(savedIdx, idAttachment);
+    } catch (err) {
+      setLoading(false);
+      await notifyUser({
+        type: 'error',
+        title: 'Save & Generate Failed',
+        message: 'Failed to save & generate contract: ' + err.message
+      });
+    } finally {
+      setLoading(false);
+    }
   });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  setLoading(false);
   loadStorage();
   renderChecklistInputs();
   renderAddonRowsFromList([]);
