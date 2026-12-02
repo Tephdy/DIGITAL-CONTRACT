@@ -1,4 +1,4 @@
-const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwpzCnZwZy0etsMI73Yw-CqV-h6dgV8E6dEuDSUlcIlJu7g88dTulAyUZBwJgJgKN4kkw/exec';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyxUcEcH7HeeVha-R6VZs0hvEnC3wNP_KVU3Ei9LRcTsYH5CTTWJ7yPQ2Nyw8qy4BVb1w/exec';
 const ROOT_FOLDER_ID = '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI';
 const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
@@ -286,6 +286,7 @@ function renderTable() {
         <th>Move-In Bal.</th>
         <th>Authorized Rep</th>
         <th>Status</th>
+        <th>Date Sent</th>
         <th>Files</th>
         <th>Actions</th>
       </tr>
@@ -304,7 +305,8 @@ function renderTable() {
           rec.unitNumberType,
           rec.targetMoveInDate,
           rec.authorizedRepresentative,
-          rec.status
+          rec.status,
+          rec.dateSent || rec['Date Sent']
         ].join(' ').toLowerCase().includes(searchVal);
       });
 
@@ -314,7 +316,7 @@ function renderTable() {
     if (filtered.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="14" class="text-center py-8 text-slate-500">
+          <td colspan="15" class="text-center py-8 text-slate-500">
             No records in <strong>RESERVATION</strong>. Click <strong>+ New Reservation Form</strong> to add one.
           </td>
         </tr>
@@ -327,6 +329,8 @@ function renderTable() {
       if (rec.docUrl) links.push(`<a href="${escapeAttr(rec.docUrl)}" target="_blank" rel="noopener" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
       if (rec.pdfUrl) links.push(`<a href="${escapeAttr(rec.pdfUrl)}" target="_blank" rel="noopener" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
       if (rec.idFileUrl) links.push(`<a href="${escapeAttr(rec.idFileUrl)}" target="_blank" rel="noopener" class="text-teal-700 hover:underline font-semibold">ID</a>`);
+
+      const dateSentVal = rec.dateSent || rec['Date Sent'] || '';
 
       return `
         <tr>
@@ -346,6 +350,7 @@ function renderTable() {
               ${escapeHtml(rec.status || 'Reserved')}
             </span>
           </td>
+          <td>${escapeHtml(dateSentVal || '—')}</td>
           <td class="space-x-1.5">${links.length ? links.join(' • ') : '<span class="text-slate-400">—</span>'}</td>
           <td>
             <div class="flex items-center gap-1">
@@ -1012,6 +1017,8 @@ function openReservationModal(defaultProperty = 'ECO 888') {
   document.getElementById('resOccupants').value = '1';
   document.getElementById('resSubjectToOccupancy').value = 'NO';
   document.getElementById('resStatus').value = 'Reserved';
+  const resDateSentEl = document.getElementById('resDateSent');
+  if (resDateSentEl) resDateSentEl.value = '';
   renderAddonRowsFromList([]);
   updateDaysBeforeMoveIn();
   recalcReservationTotals();
@@ -1077,6 +1084,8 @@ window.openEditReservationModal = function(idx) {
   document.getElementById('resSecondSecDepositPaymentDate').value = rec.secondSecDepositPaymentDate || '';
   document.getElementById('resAuthorizedRepresentative').value = rec.authorizedRepresentative || '';
   document.getElementById('resStatus').value = rec.status || 'Reserved';
+  const resDateSentEl = document.getElementById('resDateSent');
+  if (resDateSentEl) resDateSentEl.value = rec.dateSent || rec['Date Sent'] || '';
 
   const modal = document.getElementById('reservationModal');
   modal.classList.remove('hidden');
@@ -1095,6 +1104,7 @@ function collectReservationRecord() {
   const existingCtrl = document.getElementById('resControlNumber').value.trim();
   const addons = collectAddonRows();
   const addonsSummary = addons.map(a => `${a.item || 'Item'}: ₱${Number(a.amount || 0).toLocaleString()}`).join(' | ');
+  const dateSentVal = document.getElementById('resDateSent')?.value || '';
 
   return {
     id: existingCtrl || ('RES-' + Date.now()),
@@ -1142,7 +1152,9 @@ function collectReservationRecord() {
     firstSecDepositPaymentDate: document.getElementById('resFirstSecDepositPaymentDate').value,
     secondSecDepositPaymentDate: document.getElementById('resSecondSecDepositPaymentDate').value,
     authorizedRepresentative: document.getElementById('resAuthorizedRepresentative').value.trim(),
-    status: document.getElementById('resStatus').value || 'Reserved'
+    status: document.getElementById('resStatus').value || 'Reserved',
+    dateSent: dateSentVal,
+    'Date Sent': dateSentVal
   };
 }
 
@@ -1295,12 +1307,15 @@ window.emailReservationContract = async function(idx) {
 
   setLoading(true, `Sending Reservation Contract PDF to ${row.email}...`);
   try {
-    await callBackend({
+    const res = await callBackend({
       action: 'emailSignedContract',
       tab: RESERVATION_TAB,
       record: Object.assign({}, row, { tab: RESERVATION_TAB })
     });
+    const sentDate = res.dateSent || todayIso();
     row.status = 'Sent';
+    row.dateSent = sentDate;
+    row['Date Sent'] = sentDate;
     saveStorage();
     renderTabsBar();
     renderTable();
@@ -1308,7 +1323,7 @@ window.emailReservationContract = async function(idx) {
     await notifyUser({
       type: 'success',
       title: 'Reservation Emailed',
-      message: `Reservation Contract emailed to ${row.email}.`
+      message: `Reservation Contract emailed to ${row.email} and marked as Sent.`
     });
   } catch (err) {
     setLoading(false);
@@ -1825,7 +1840,7 @@ function exportCurrentTabCsv() {
     });
     return;
   }
-  const headers = Object.keys(rows[0]).filter(k => k !== 'checklist' && k !== 'addons');
+  const headers = Object.keys(rows[0]).filter(k => k !== 'checklist' && k !== 'addons' && k !== 'Date Sent');
   const csvLines = [
     headers.join(','),
     ...rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))

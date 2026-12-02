@@ -189,7 +189,7 @@
           <thead id="ledgerTableHead"></thead>
           <tbody id="ledgerTableBody">
             <tr>
-              <td colspan="16" class="text-center py-8 text-slate-500">Loading records...</td>
+              <td colspan="17" class="text-center py-8 text-slate-500">Loading records...</td>
             </tr>
           </tbody>
         </table>
@@ -594,7 +594,7 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4 pt-3 border-t border-slate-100">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 pt-3 border-t border-slate-100">
             <div>
               <label class="field-label" for="resAuthorizedRepresentative">Authorized Representative:</label>
               <input type="text" id="resAuthorizedRepresentative" list="repList" class="field-input" placeholder="e.g. Property Representative Gray / Marla" />
@@ -604,9 +604,14 @@
               <select id="resStatus" class="field-input">
                 <option value="Reserved">Reserved</option>
                 <option value="Confirmed">Confirmed</option>
+                <option value="Sent">Sent</option>
                 <option value="Converted to Contract">Converted to Contract</option>
                 <option value="Cancelled">Cancelled</option>
               </select>
+            </div>
+            <div>
+              <label class="field-label" for="resDateSent">Date Sent:</label>
+              <input type="date" id="resDateSent" class="field-input" />
             </div>
           </div>
         </div>
