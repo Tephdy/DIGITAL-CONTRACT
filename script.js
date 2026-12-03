@@ -1,4 +1,4 @@
-const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyxUcEcH7HeeVha-R6VZs0hvEnC3wNP_KVU3Ei9LRcTsYH5CTTWJ7yPQ2Nyw8qy4BVb1w/exec';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyZWs0RBTu0AtYwBjGz6mCHNyMV-ud5enoVqQu1a_r3wb3slxpJmMs7FPOddloRKflvIA/exec';
 const ROOT_FOLDER_ID = '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI';
 const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
@@ -575,6 +575,8 @@ function renderTable() {
       const statusLower = String(rec.status || 'Pending').toLowerCase();
       const badgeClass = statusLower === 'sent'
         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+        : statusLower.includes('transferred')
+        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
         : statusLower === 'generated'
         ? 'bg-blue-100 text-blue-800 border-blue-200'
         : 'bg-amber-100 text-amber-800 border-amber-200';
@@ -622,6 +624,9 @@ function renderTable() {
               </button>
               <button type="button" onclick="emailRenewalContract(${idx})" class="px-2 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px]">
                 Email
+              </button>
+              <button type="button" onclick="transferRenewalToLease(${idx})" class="px-2 py-1 rounded bg-[#217346] hover:bg-[#195a36] text-white font-bold text-[11px]" title="Transfer renewal entry to property lease sheet">
+                To Lease
               </button>
               <button type="button" onclick="openEditRenewalModal(${idx})" class="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]">
                 Edit
@@ -820,6 +825,18 @@ function suggestNextContractTerm(currentTerms) {
   return currentTerms;
 }
 
+function suggestNextRenewalOption(currentTermOrOption) {
+  const raw = String(currentTermOrOption || '').trim();
+  const t = raw.toLowerCase();
+  if (!t) return '1 Year Renewal';
+  if (t.includes('3rd extended')) return 'Monthly Renewal';
+  if (t.includes('2nd extended')) return '3rd Extended Trial';
+  if (t.includes('1st extended') || t === 'extended trial') return '2nd Extended Trial';
+  if (t.includes('trial') || t.includes('starter') || t.includes('initial')) return '1st Extended Trial';
+  if (t.includes('renewal')) return raw;
+  return `${raw} Renewal`;
+}
+
 function applyPreviousContractToForm(prev, { overwriteExisting = false } = {}) {
   if (!prev) return false;
 
@@ -898,6 +915,79 @@ function applyPreviousContractToForm(prev, { overwriteExisting = false } = {}) {
   return true;
 }
 
+function applyPreviousContractToRenewalForm(prev, { overwriteExisting = false } = {}) {
+  if (!prev) return false;
+
+  const setField = (id, value) => {
+    if (value === undefined || value === null || value === '') return;
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (overwriteExisting || !String(el.value || '').trim()) {
+      el.value = value;
+    }
+  };
+
+  setField('renFullname', prev.fullName || '');
+  setField('renEmail', prev.email || '');
+  setField('renUnitNo', prev.unitNo || prev.unitNumberType || '');
+
+  const normalizedProp = normalizePropertyName(prev.property || activeTab);
+  if (PROPERTY_TABS.includes(normalizedProp)) {
+    const propEl = document.getElementById('renProperty');
+    if (propEl && (overwriteExisting || !String(propEl.value || '').trim())) {
+      propEl.value = normalizedProp;
+      syncRenewalPropertyAddress();
+    }
+  }
+  if (prev.propertyAddress) {
+    setField('renPropertyAddress', prev.propertyAddress);
+  }
+
+  const prevRate = firstPositiveNumber(prev.rentalAmount, prev.rate, prev.monthlyRentalRate);
+  if (prevRate > 0) setField('renRentalAmount', prevRate);
+
+  const isOccYes = String(prev.subjectToOccupancy || 'NO').toUpperCase() === 'YES';
+  if (overwriteExisting || !String(document.getElementById('renSubjectToOccupancy')?.value || '').trim()) {
+    document.getElementById('renSubjectToOccupancy').value = isOccYes ? 'YES' : 'NO';
+  }
+  const prevOcc = firstPositiveNumber(prev.occupancySupportFee, prev.occupancyFee);
+  if (prevOcc > 0) setField('renOccupancySupportFee', prevOcc);
+
+  const prevEnd = prev.endExtendedContract || prev.rentalEnd || prev.leaseExpiration || '';
+  if (prevEnd) {
+    setField('renLeaseExpiration', prevEnd);
+    setField('renStartExtended', prevEnd);
+  }
+
+  const nextOption = suggestNextRenewalOption(prev.renewalOptions || prev.terms);
+  if (nextOption) {
+    setField('renRenewalOptions', nextOption);
+  }
+
+  const repVal = prev.representative || prev.propertyRep || prev.authorizedRepresentative || '';
+  if (repVal) setField('renRepresentative', repVal);
+
+  // Reset row/doc metadata so saving creates a fresh renewal record
+  document.getElementById('renEditingRowIndex').value = '';
+  document.getElementById('renSheetRow').value = '';
+  document.getElementById('renControlNumber').value = '';
+  document.getElementById('renDocUrl').value = '';
+  document.getElementById('renPdfUrl').value = '';
+  document.getElementById('renFolderUrl').value = '';
+  document.getElementById('renDateSent').value = '';
+  document.getElementById('renStatus').value = 'Pending';
+
+  const banner = document.getElementById('renFetchBanner');
+  const bannerText = document.getElementById('renFetchText');
+  if (banner && bannerText) {
+    bannerText.textContent =
+      `Fetched previous contract (${prev.controlNumber || 'No Control #'}) for ${prev.fullName} — ${normalizedProp || 'Property'} Unit ${prev.unitNo || '—'} | Prev Term: ${prev.renewalOptions || prev.terms || '—'} → Suggested: ${nextOption}`;
+    banner.classList.remove('hidden');
+  }
+
+  return true;
+}
+
 async function fetchPreviousContractForForm(silentIfNotFound = false) {
   const fullName = document.getElementById('fullName')?.value.trim();
   const property = document.getElementById('property')?.value.trim();
@@ -927,6 +1017,37 @@ async function fetchPreviousContractForForm(silentIfNotFound = false) {
   }
 
   return applyPreviousContractToForm(match, { overwriteExisting: !silentIfNotFound });
+}
+
+async function fetchPreviousContractForRenewalForm(silentIfNotFound = false) {
+  const fullName = document.getElementById('renFullname')?.value.trim();
+  const property = document.getElementById('renProperty')?.value.trim();
+  const unitNo = document.getElementById('renUnitNo')?.value.trim();
+
+  if (!fullName) {
+    if (!silentIfNotFound) {
+      await notifyUser({
+        type: 'warning',
+        title: 'Tenant Name Required',
+        message: 'Enter the tenant FULLNAME (along with Property and Unit No.) to fetch their previous contract.'
+      });
+    }
+    return false;
+  }
+
+  const match = findPreviousTenantContract(fullName, property, unitNo);
+  if (!match) {
+    if (!silentIfNotFound) {
+      await notifyUser({
+        type: 'info',
+        title: 'No Previous Contract Found',
+        message: `No prior record matched "${fullName}" (${property || 'Any Property'}, Unit ${unitNo || 'Any Unit'}).`
+      });
+    }
+    return false;
+  }
+
+  return applyPreviousContractToRenewalForm(match, { overwriteExisting: !silentIfNotFound });
 }
 
 // ============================================================
@@ -959,10 +1080,10 @@ function syncRenewalPropertyFromAddress() {
 }
 
 function openRenewalModal(prefill = {}, rowIndex = '') {
-  document.getElementById('renModalTitle').textContent =
-    rowIndex !== '' && prefill.fullName
-      ? `Edit Lease Renewal — ${prefill.fullName}`
-      : 'LEASE RENEWAL FORM';
+  const isEditing = rowIndex !== '' && Boolean(prefill.fullName);
+  document.getElementById('renModalTitle').textContent = isEditing
+    ? `Edit Lease Renewal — ${prefill.fullName}`
+    : 'LEASE RENEWAL FORM';
   document.getElementById('renewalForm').reset();
   document.getElementById('renEditingRowIndex').value = rowIndex;
   document.getElementById('renSheetRow').value = prefill.sheetRow || '';
@@ -990,12 +1111,24 @@ function openRenewalModal(prefill = {}, rowIndex = '') {
   document.getElementById('renOccupancySupportFee').value = firstPositiveNumber(prefill.occupancySupportFee, prefill.occupancyFee);
   document.getElementById('renLeaseExpiration').value = prefill.leaseExpiration || prefill.rentalEnd || '';
   document.getElementById('renRenewalOptions').value = prefill.renewalOptions || '1 Year Renewal';
-  document.getElementById('renStartExtended').value = prefill.startExtendedContract || '';
+  document.getElementById('renStartExtended').value = prefill.startExtendedContract || prefill.rentalEnd || '';
   document.getElementById('renEndExtended').value = prefill.endExtendedContract || '';
   document.getElementById('renRepresentative').value = prefill.representative || prefill.propertyRep || '';
   document.getElementById('renDateSigned').value = prefill.dateSigned || todayIso();
   document.getElementById('renStatus').value = prefill.status || 'Pending';
   document.getElementById('renDateSent').value = prefill.dateSent || '';
+
+  const banner = document.getElementById('renFetchBanner');
+  if (!isEditing && prefill.fullName) {
+    const prevMatch = findPreviousTenantContract(prefill.fullName, defaultProp, prefill.unitNo);
+    if (prevMatch) {
+      applyPreviousContractToRenewalForm(prevMatch, { overwriteExisting: false });
+    } else if (banner) {
+      banner.classList.add('hidden');
+    }
+  } else if (banner) {
+    banner.classList.add('hidden');
+  }
 
   const modal = document.getElementById('renewalModal');
   modal.classList.remove('hidden');
@@ -1208,6 +1341,59 @@ window.emailRenewalContract = async function(idx) {
       type: 'error',
       title: 'Email Failed',
       message: 'Email failed: ' + err.message
+    });
+  } finally {
+    releaseLock();
+  }
+};
+
+window.transferRenewalToLease = async function(idx) {
+  if (isBusy) return;
+  const row = recordsByTab[RENEWAL_TAB]?.[idx];
+  if (!row) return;
+
+  const targetProp = normalizePropertyName(row.property || 'ECO 888') || 'ECO 888';
+  const confirmed = await showConfirmModal(
+    'Transfer Renewal to Lease Sheet',
+    `Transfer "${row.fullName}" (Unit ${row.unitNo || '—'}) to the "${targetProp}" property tab with Tenant Status set to "Renewal" and carry over existing tenant details?`,
+    'To Lease'
+  );
+  if (!confirmed) return;
+
+  if (!acquireLock(`REN-TO-LEASE-${idx}`)) return;
+  const enrichedRow = enrichRecordForTemplate(Object.assign({}, row, { tab: RENEWAL_TAB }), targetProp);
+  setLoading(true, `Transferring ${row.fullName} to ${targetProp} tab...`);
+
+  try {
+    const res = await callBackend({
+      action: 'transferRenewalToLease',
+      property: targetProp,
+      record: enrichedRow
+    });
+
+    if (String(row.status || '').toUpperCase() !== 'SENT') {
+      row.status = 'Transferred to Lease';
+    }
+    saveStorage();
+
+    await syncAllFromSheet(true);
+    activeTab = res.targetProperty || targetProp;
+    renderTabsBar();
+    renderTable();
+    setSyncBadge(`Transferred to ${activeTab}`, 'ok');
+    releaseLock();
+
+    await notifyUser({
+      type: 'success',
+      title: 'Transferred to Lease Sheet',
+      message: `${row.fullName} has been added to ${activeTab} (Row ${res.targetSheetRow || 'new'}) as a Renewal tenant${res.inheritedProfile ? ' with existing tenant details carried over' : ''}.`
+    });
+  } catch (err) {
+    releaseLock();
+    await notifyUser({
+      type: 'error',
+      title: 'Transfer Failed',
+      message: 'Could not transfer renewal to lease sheet: ' + err.message
     });
   } finally {
     releaseLock();
@@ -2332,6 +2518,26 @@ function bindEvents() {
 
   document.getElementById('renProperty')?.addEventListener('change', syncRenewalPropertyAddress);
   document.getElementById('renPropertyAddress')?.addEventListener('change', syncRenewalPropertyFromAddress);
+
+  document.getElementById('renFetchPrevContractBtn')?.addEventListener('click', () => {
+    fetchPreviousContractForRenewalForm(false);
+  });
+
+  const tryAutoFetchPreviousRenewalContract = () => {
+    if (document.getElementById('renEditingRowIndex')?.value !== '') return;
+    const fullName = document.getElementById('renFullname')?.value.trim();
+    const property = document.getElementById('renProperty')?.value.trim();
+    const unitNo = document.getElementById('renUnitNo')?.value.trim();
+    if (!fullName || (!property && !unitNo)) return;
+    const match = findPreviousTenantContract(fullName, property, unitNo);
+    if (match) {
+      applyPreviousContractToRenewalForm(match, { overwriteExisting: false });
+    }
+  };
+
+  document.getElementById('renFullname')?.addEventListener('blur', tryAutoFetchPreviousRenewalContract);
+  document.getElementById('renUnitNo')?.addEventListener('blur', tryAutoFetchPreviousRenewalContract);
+  document.getElementById('renProperty')?.addEventListener('change', tryAutoFetchPreviousRenewalContract);
 
   document.getElementById('renewalForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
