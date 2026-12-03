@@ -4,6 +4,7 @@ const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
 const RESERVATION_OUTPUT_FOLDER_ID = '1m_EKyuOD2dfVGljnSyUuOdqJM8tLcjRp';
 const STORAGE_KEY = 'eves_contract_and_reservation_v3';
+const BACKEND_TIMEOUT_MS = 180000;
 
 const RESERVATION_TAB = 'RESERVATION';
 const RENEWAL_TAB = 'RENEWAL';
@@ -34,6 +35,93 @@ const PROPERTY_ADDRESS_MAP = {
   'BED AND BATH': '74 Monaco St, Ciudad Grande 2, Pasig City, 1611 Metro Manila'
 };
 
+function normalizePropertyName(rawProp) {
+  const cleaned = String(rawProp || '').trim().toUpperCase();
+  if (!cleaned) return '';
+  if (cleaned.startsWith('KALAYAAN')) return 'KALAYAAN';
+  if (cleaned.startsWith('HOMEY')) return 'HOMEY';
+  if (cleaned.startsWith('PENTHAUZ') || cleaned.startsWith('PENATHAUZ')) return 'PENTHAUZ';
+  if (cleaned.startsWith('DREAM')) return 'DREAM';
+  if (cleaned.startsWith('ECO')) return 'ECO 888';
+  if (cleaned.startsWith('ADI')) return 'ADI 168';
+  if (cleaned.startsWith('BED')) return 'BED AND BATH';
+  if (cleaned.startsWith('GREEN')) return 'GREEN';
+  if (cleaned.startsWith('PLEASANT')) return 'PLEASANT';
+  return cleaned;
+}
+
+function resolvePropertyAddress(rawProp, explicitAddress = '') {
+  if (explicitAddress && String(explicitAddress).trim() && String(explicitAddress).trim() !== 'N/A') {
+    return String(explicitAddress).trim();
+  }
+  const canonical = normalizePropertyName(rawProp);
+  return PROPERTY_ADDRESS_MAP[canonical] || PROPERTY_ADDRESS_MAP[String(rawProp || '').trim().toUpperCase()] || '';
+}
+
+function toSafeNumber(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (val === null || val === undefined) return 0;
+  const cleaned = String(val).replace(/[^0-9.-]/g, '').trim();
+  if (!cleaned || cleaned === '-' || cleaned === '.') return 0;
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function firstPositiveNumber(...values) {
+  for (const val of values) {
+    const num = toSafeNumber(val);
+    if (num > 0) return num;
+  }
+  return 0;
+}
+
+function enrichRecordForTemplate(record, fallbackProperty = '') {
+  const r = Object.assign({}, record || {});
+  const canonicalProp = normalizePropertyName(r.property || fallbackProperty);
+  const resolvedAddr = resolvePropertyAddress(canonicalProp, r.propertyAddress || r.propertyLoc);
+
+  const rentalNum = firstPositiveNumber(r.rate, r.rentalAmount, r.RentalAmount, r.monthlyRentalRate);
+  const advanceNum = firstPositiveNumber(r.oneMonthAdvanceAmount, r.advanceAmount, rentalNum);
+  const secDepNum = firstPositiveNumber(
+    r.securityDeposit,
+    toSafeNumber(r.firstSecDepositAmount) + toSafeNumber(r.secondSecDepositAmount)
+  );
+  const addonsNum = toSafeNumber(r.addonsTotalAmount);
+  const occFeeNum = String(r.subjectToOccupancy || 'NO').toUpperCase() === 'YES'
+    ? firstPositiveNumber(r.occupancySupportFee, r.occupancyFee)
+    : 0;
+  const computedToSettle = firstPositiveNumber(
+    r.totalAmount,
+    advanceNum + secDepNum + addonsNum + occFeeNum
+  );
+
+  r.property = canonicalProp || r.property || '';
+  r.propertyAddress = resolvedAddr;
+  r.propertyLoc = resolvedAddr;
+  r.PropertyLoc = resolvedAddr;
+
+  r.rate = rentalNum;
+  r.rentalAmount = rentalNum;
+  r.RentalAmount = rentalNum;
+  r.monthlyRentalRate = rentalNum;
+
+  r.oneMonthAdvanceAmount = advanceNum;
+  r.advanceAmount = advanceNum;
+  r.AdvanceAmount = advanceNum;
+
+  r.securityDeposit = secDepNum;
+  r.occupancyFee = occFeeNum;
+  r.occupancySupportFee = occFeeNum;
+
+  r.toSettle = computedToSettle;
+  r.ToSettle = computedToSettle;
+  if (!toSafeNumber(r.totalAmount) && computedToSettle > 0) {
+    r.totalAmount = computedToSettle;
+  }
+
+  return r;
+}
+
 const CHECKLIST_ITEMS = [
   { key: 'Switches', label: 'Switches' },
   { key: 'Sockets', label: 'Sockets' },
@@ -55,6 +143,21 @@ let recordsByTab = {};
 let reservationCacheByRecord = {};
 let confirmResolver = null;
 let isBusy = false;
+let activeActionKey = null;
+let eventsBound = false;
+
+function acquireLock(key) {
+  if (isBusy || activeActionKey) return false;
+  activeActionKey = key || 'LOCK';
+  isBusy = true;
+  return true;
+}
+
+function releaseLock() {
+  activeActionKey = null;
+  isBusy = false;
+  setLoading(false);
+}
 
 function notifyUser(options) {
   setLoading(false);
@@ -143,7 +246,10 @@ function loadStorage() {
     if (raw) {
       const parsed = JSON.parse(raw);
       ALL_TABS.forEach(t => {
-        if (Array.isArray(parsed[t])) recordsByTab[t] = parsed[t];
+        if (Array.isArray(parsed[t])) {
+          const fallbackProp = PROPERTY_TABS.includes(t) ? t : '';
+          recordsByTab[t] = parsed[t].map(rec => enrichRecordForTemplate(rec, fallbackProp));
+        }
       });
     }
   } catch (e) {
@@ -151,26 +257,58 @@ function loadStorage() {
   }
 }
 
-async function callBackend(payload) {
-  const resp = await fetch(WEB_APP_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload)
-  });
-  const text = await resp.text();
-  const data = JSON.parse(text);
-  if (!data.success) throw new Error(data.error || 'Unknown backend error');
-  return data;
+async function callBackend(payload, timeoutMs = BACKEND_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resp = await fetch(WEB_APP_URL, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} (${resp.statusText || 'Request failed'})`);
+    }
+
+    const text = await resp.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      const snippet = String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+      throw new Error(`Invalid server response: ${snippet || 'Empty response'}`);
+    }
+
+    if (!data || !data.success) {
+      throw new Error((data && data.error) || 'Unknown backend error');
+    }
+    return data;
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('Request timed out after 3 minutes. Please check Apps Script Executions and try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
 }
 
 async function syncAllFromSheet(silent = false) {
+  if (!silent && !acquireLock('syncAllFromSheet')) return;
   if (!silent) setLoading(true, 'Syncing tabs from Google Sheet...');
+
   try {
     const data = await callBackend({ action: 'getAllContracts' });
     const incoming = data.contractsByProperty || {};
     const nextMap = createEmptyTabsMap();
     ALL_TABS.forEach(t => {
-      nextMap[t] = Array.isArray(incoming[t]) ? incoming[t] : [];
+      const fallbackProp = PROPERTY_TABS.includes(t) ? t : '';
+      const rawList = Array.isArray(incoming[t]) ? incoming[t] : [];
+      nextMap[t] = rawList.map(rec => enrichRecordForTemplate(rec, fallbackProp));
     });
     recordsByTab = nextMap;
     saveStorage();
@@ -181,6 +319,7 @@ async function syncAllFromSheet(silent = false) {
     console.error(err);
     setSyncBadge('Offline / Local Cache', 'warn');
     if (!silent) {
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Sync Failed',
@@ -188,7 +327,7 @@ async function syncAllFromSheet(silent = false) {
       });
     }
   } finally {
-    if (!silent) setLoading(false);
+    if (!silent) releaseLock();
   }
 }
 
@@ -243,6 +382,7 @@ function renderTabsBar() {
 }
 
 window.switchActiveTab = function(tabName) {
+  if (isBusy) return;
   activeTab = tabName;
   renderTabsBar();
   renderTable();
@@ -533,7 +673,7 @@ function renderTable() {
         rec.status,
         rec.dateSent
       ].join(' ').toLowerCase().includes(searchVal);
-      return hay.includes(searchVal);
+      return hay;
     });
 
   document.getElementById('recordCountBadge').textContent =
@@ -620,14 +760,184 @@ function nowTimeHm() {
 }
 
 // ============================================================
+// SUCCEEDING CONTRACT LOOKUP (TRIAL -> EXTENDED TRIAL, ETC.)
+// ============================================================
+function normalizeMatchKey(val) {
+  return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function findPreviousTenantContract(fullName, property, unitNo) {
+  const targetName = normalizeMatchKey(fullName);
+  const targetProp = normalizePropertyName(property);
+  const targetUnit = normalizeMatchKey(unitNo);
+
+  if (!targetName || (!targetProp && !targetUnit)) return null;
+
+  const searchOrder = [];
+  if (targetProp && Array.isArray(recordsByTab[targetProp])) {
+    searchOrder.push(targetProp);
+  }
+  PROPERTY_TABS.forEach(p => {
+    if (!searchOrder.includes(p)) searchOrder.push(p);
+  });
+  searchOrder.push(RENEWAL_TAB, RESERVATION_TAB);
+
+  const candidates = [];
+  searchOrder.forEach((tabName, tabPriority) => {
+    const list = recordsByTab[tabName] || [];
+    list.forEach((rec, idx) => {
+      const recName = normalizeMatchKey(rec.fullName);
+      if (!recName || recName !== targetName) return;
+
+      const recProp = normalizePropertyName(rec.property || (PROPERTY_TABS.includes(tabName) ? tabName : ''));
+      const recUnit = normalizeMatchKey(rec.unitNo || rec.unitNumberType);
+
+      const propMatches = !targetProp || recProp === targetProp;
+      const unitMatches = !targetUnit || recUnit === targetUnit;
+
+      if (propMatches && unitMatches) {
+        let score = 100 - tabPriority;
+        if (targetProp && recProp === targetProp) score += 25;
+        if (targetUnit && recUnit === targetUnit) score += 25;
+        if (PROPERTY_TABS.includes(tabName)) score += 10;
+        candidates.push({ rec, score, order: idx });
+      }
+    });
+  });
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (b.score - a.score) || (b.order - a.order));
+  return candidates[0].rec;
+}
+
+function suggestNextContractTerm(currentTerms) {
+  const t = String(currentTerms || '').trim().toLowerCase();
+  if (!t) return '1st Extended Trial';
+  if (t.includes('3rd extended')) return 'Monthly';
+  if (t.includes('2nd extended')) return '3rd Extended Trial';
+  if (t.includes('1st extended') || t === 'extended trial') return '2nd Extended Trial';
+  if (t.includes('trial') || t.includes('starter') || t.includes('initial')) return '1st Extended Trial';
+  return currentTerms;
+}
+
+function applyPreviousContractToForm(prev, { overwriteExisting = false } = {}) {
+  if (!prev) return false;
+
+  const setField = (id, value) => {
+    if (value === undefined || value === null || value === '') return;
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (overwriteExisting || !String(el.value || '').trim()) {
+      el.value = value;
+    }
+  };
+
+  const normalizedProp = normalizePropertyName(prev.property || activeTab);
+  if (PROPERTY_TABS.includes(normalizedProp)) {
+    setField('property', normalizedProp);
+  }
+  setField('unitNo', prev.unitNo || prev.unitNumberType || '');
+  setField('fullName', prev.fullName || '');
+
+  const carryFields = [
+    'firstName', 'lastName', 'middleName', 'email', 'contactNumber',
+    'mobileNumber', 'fbMessenger', 'age', 'gender', 'civilStatus',
+    'nationality', 'religion', 'permanentAddress', 'recentAddress',
+    'marketingSource', 'company', 'workStatus', 'position', 'companyTel',
+    'companyAddress', 'companyEmail', 'companyMessenger', 'ec1Name',
+    'ec1Phone', 'ec1Email', 'ec1Messenger', 'ec2Name', 'ec2Phone',
+    'ec2Email', 'ec2Messenger', 'numPersons', 'idType', 'propertyRep',
+    'stayType', 'subjectToOccupancy'
+  ];
+  carryFields.forEach(field => setField(field, prev[field]));
+
+  const prevRate = firstPositiveNumber(prev.rate, prev.rentalAmount, prev.monthlyRentalRate);
+  if (prevRate > 0) setField('rate', prevRate);
+
+  const prevSec = toSafeNumber(prev.securityDeposit);
+  if (prevSec > 0) setField('securityDeposit', prevSec);
+
+  const prevOcc = firstPositiveNumber(prev.occupancyFee, prev.occupancySupportFee);
+  if (prevOcc > 0) setField('occupancyFee', prevOcc);
+
+  if (prev.rentalEnd) {
+    setField('rentalStart', prev.rentalEnd);
+  }
+
+  const nextTerm = suggestNextContractTerm(prev.terms || prev.renewalOptions);
+  if (nextTerm) {
+    setField('terms', nextTerm);
+  }
+
+  const tenantStatusEl = document.getElementById('tenantStatus');
+  if (tenantStatusEl && tenantStatusEl.value === 'New') {
+    const hasExtendedOption = Array.from(tenantStatusEl.options).some(o => o.value === 'Extended Trial');
+    if (hasExtendedOption && String(nextTerm || '').toLowerCase().includes('extended')) {
+      tenantStatusEl.value = 'Extended Trial';
+    }
+  }
+
+  // Always reset document/row metadata so saving/generating creates a new succeeding contract
+  document.getElementById('editingRowIndex').value = '';
+  document.getElementById('sheetRow').value = '';
+  document.getElementById('controlNumber').value = '';
+  document.getElementById('docUrl').value = '';
+  document.getElementById('pdfUrl').value = '';
+  document.getElementById('folderUrl').value = '';
+  document.getElementById('dateSent').value = '';
+  document.getElementById('status').value = 'Pending';
+
+  const banner = document.getElementById('reservationFetchBanner');
+  const bannerText = document.getElementById('reservationFetchText');
+  if (banner && bannerText) {
+    bannerText.textContent =
+      `Fetched previous contract (${prev.controlNumber || 'No Control #'}) for ${prev.fullName} — ${prev.property || activeTab} Unit ${prev.unitNo || '—'} | Prev Term: ${prev.terms || '—'} → Suggested: ${nextTerm}`;
+    banner.classList.remove('hidden');
+  }
+
+  return true;
+}
+
+async function fetchPreviousContractForForm(silentIfNotFound = false) {
+  const fullName = document.getElementById('fullName')?.value.trim();
+  const property = document.getElementById('property')?.value.trim();
+  const unitNo = document.getElementById('unitNo')?.value.trim();
+
+  if (!fullName) {
+    if (!silentIfNotFound) {
+      await notifyUser({
+        type: 'warning',
+        title: 'Tenant Name Required',
+        message: 'Enter the tenant Full Name (along with Property and Unit No.) to fetch their previous contract.'
+      });
+    }
+    return false;
+  }
+
+  const match = findPreviousTenantContract(fullName, property, unitNo);
+  if (!match) {
+    if (!silentIfNotFound) {
+      await notifyUser({
+        type: 'info',
+        title: 'No Previous Contract Found',
+        message: `No prior record matched "${fullName}" (${property || 'Any Property'}, Unit ${unitNo || 'Any Unit'}).`
+      });
+    }
+    return false;
+  }
+
+  return applyPreviousContractToForm(match, { overwriteExisting: !silentIfNotFound });
+}
+
+// ============================================================
 // RENEWAL FORM HELPERS
 // ============================================================
 function syncRenewalPropertyAddress() {
-  const prop = document.getElementById('renProperty')?.value || 'ECO 888';
+  const prop = normalizePropertyName(document.getElementById('renProperty')?.value || 'ECO 888');
   const addrSelect = document.getElementById('renPropertyAddress');
   if (!addrSelect) return;
   for (const opt of addrSelect.options) {
-    if (opt.dataset.prop === prop) {
+    if (normalizePropertyName(opt.dataset.prop) === prop) {
       opt.selected = true;
       return;
     }
@@ -642,7 +952,7 @@ function syncRenewalPropertyFromAddress() {
   const propSelect = document.getElementById('renProperty');
   if (!addrSelect || !propSelect) return;
   const selectedOpt = addrSelect.options[addrSelect.selectedIndex];
-  const mappedProp = selectedOpt?.dataset?.prop;
+  const mappedProp = normalizePropertyName(selectedOpt?.dataset?.prop);
   if (mappedProp && PROPERTY_TABS.includes(mappedProp)) {
     propSelect.value = mappedProp;
   }
@@ -665,8 +975,9 @@ function openRenewalModal(prefill = {}, rowIndex = '') {
   document.getElementById('renEmail').value = prefill.email || '';
   document.getElementById('renUnitNo').value = prefill.unitNo || '';
 
-  const defaultProp = PROPERTY_TABS.includes(prefill.property)
-    ? prefill.property
+  const normalizedPrefillProp = normalizePropertyName(prefill.property);
+  const defaultProp = PROPERTY_TABS.includes(normalizedPrefillProp)
+    ? normalizedPrefillProp
     : (PROPERTY_TABS.includes(activeTab) ? activeTab : 'ECO 888');
   document.getElementById('renProperty').value = defaultProp;
   syncRenewalPropertyAddress();
@@ -674,9 +985,9 @@ function openRenewalModal(prefill = {}, rowIndex = '') {
     document.getElementById('renPropertyAddress').value = prefill.propertyAddress;
   }
 
-  document.getElementById('renRentalAmount').value = prefill.rentalAmount ?? prefill.rate ?? 0;
+  document.getElementById('renRentalAmount').value = firstPositiveNumber(prefill.rentalAmount, prefill.rate);
   document.getElementById('renSubjectToOccupancy').value = prefill.subjectToOccupancy || 'NO';
-  document.getElementById('renOccupancySupportFee').value = prefill.occupancySupportFee ?? prefill.occupancyFee ?? 0;
+  document.getElementById('renOccupancySupportFee').value = firstPositiveNumber(prefill.occupancySupportFee, prefill.occupancyFee);
   document.getElementById('renLeaseExpiration').value = prefill.leaseExpiration || prefill.rentalEnd || '';
   document.getElementById('renRenewalOptions').value = prefill.renewalOptions || '1 Year Renewal';
   document.getElementById('renStartExtended').value = prefill.startExtendedContract || '';
@@ -704,12 +1015,13 @@ function closeRenewalModal() {
 }
 
 function collectRenewalFormRecord() {
-  const prop = document.getElementById('renProperty').value;
+  const prop = normalizePropertyName(document.getElementById('renProperty').value);
   const existingCtrl = document.getElementById('renControlNumber').value.trim();
   const repVal = document.getElementById('renRepresentative').value.trim();
   const isSubjectOcc = document.getElementById('renSubjectToOccupancy').value === 'YES';
+  const resolvedAddress = resolvePropertyAddress(prop, document.getElementById('renPropertyAddress').value);
 
-  return {
+  return enrichRecordForTemplate({
     id: existingCtrl || ('REN-' + Date.now()),
     controlNumber: existingCtrl,
     sheetRow: document.getElementById('renSheetRow').value || '',
@@ -718,7 +1030,7 @@ function collectRenewalFormRecord() {
     email: document.getElementById('renEmail').value.trim(),
     unitNo: document.getElementById('renUnitNo').value.trim(),
     property: prop,
-    propertyAddress: document.getElementById('renPropertyAddress').value || PROPERTY_ADDRESS_MAP[prop] || '',
+    propertyAddress: resolvedAddress,
     rentalAmount: Number(document.getElementById('renRentalAmount').value) || 0,
     subjectToOccupancy: isSubjectOcc ? 'YES' : 'NO',
     occupancySupportFee: isSubjectOcc ? (Number(document.getElementById('renOccupancySupportFee').value) || 0) : 0,
@@ -734,13 +1046,19 @@ function collectRenewalFormRecord() {
     docUrl: document.getElementById('renDocUrl').value.trim(),
     pdfUrl: document.getElementById('renPdfUrl').value.trim(),
     folderUrl: document.getElementById('renFolderUrl').value.trim()
-  };
+  }, prop);
 }
 
 window.generateRenewalDoc = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`REN-${idx}`)) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
+
+  const enrichedRow = enrichRecordForTemplate(row, row.property);
+  Object.assign(row, enrichedRow);
 
   const autoInsertSignature = document.getElementById('autoInsertSignatureToggle')?.checked ?? true;
   setLoading(true, `Generating Lease Renewal Letter for ${row.fullName}...`);
@@ -750,7 +1068,7 @@ window.generateRenewalDoc = async function(idx) {
       rootFolderId: ROOT_FOLDER_ID,
       templateId: RENEWAL_TEMPLATE_ID,
       autoInsertSignature,
-      record: row
+      record: enrichedRow
     });
 
     row.controlNumber = res.controlNumber || row.controlNumber;
@@ -765,7 +1083,7 @@ window.generateRenewalDoc = async function(idx) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Renewal Letter Generated', 'ok');
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Lease Renewal Generated',
@@ -775,22 +1093,26 @@ window.generateRenewalDoc = async function(idx) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Renewal Generation Failed',
       message: 'Lease Renewal generation failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.insertRenewalRepSignature = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`REN-SIGN-${idx}`)) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.docUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -799,7 +1121,10 @@ window.insertRenewalRepSignature = async function(idx) {
     return;
   }
   const repName = row.representative || row.propertyRep || prompt('Enter Representative name (e.g. Property Representative Gray or Marla):', '');
-  if (!repName || !repName.trim()) return;
+  if (!repName || !repName.trim()) {
+    releaseLock();
+    return;
+  }
   row.representative = repName.trim();
   row.propertyRep = repName.trim();
 
@@ -808,12 +1133,12 @@ window.insertRenewalRepSignature = async function(idx) {
     const res = await callBackend({
       action: 'insertRepSignature',
       tab: RENEWAL_TAB,
-      record: Object.assign({}, row, { tab: RENEWAL_TAB })
+      record: enrichRecordForTemplate(Object.assign({}, row, { tab: RENEWAL_TAB }), row.property)
     });
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Signature Inserted',
@@ -822,22 +1147,26 @@ window.insertRenewalRepSignature = async function(idx) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Signature Failed',
       message: 'Signature insertion failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.emailRenewalContract = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`REN-EMAIL-${idx}`)) return;
   const row = recordsByTab[RENEWAL_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.email) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Missing Email Address',
@@ -846,6 +1175,7 @@ window.emailRenewalContract = async function(idx) {
     return;
   }
   if (!row.docUrl && !row.pdfUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -859,28 +1189,28 @@ window.emailRenewalContract = async function(idx) {
     const res = await callBackend({
       action: 'emailSignedContract',
       tab: RENEWAL_TAB,
-      record: Object.assign({}, row, { tab: RENEWAL_TAB })
+      record: enrichRecordForTemplate(Object.assign({}, row, { tab: RENEWAL_TAB }), row.property)
     });
     row.status = 'Sent';
     row.dateSent = res.dateSent || todayIso();
     saveStorage();
     renderTabsBar();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Renewal Letter Emailed',
       message: `Lease Renewal Letter emailed to ${row.email} and marked as Sent.`
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Email Failed',
       message: 'Email failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
@@ -1012,7 +1342,8 @@ function openReservationModal(defaultProperty = 'ECO 888') {
   document.getElementById('resDocUrl').value = '';
   document.getElementById('resPdfUrl').value = '';
   document.getElementById('resIdFileName').textContent = 'No file chosen';
-  document.getElementById('resProperty').value = PROPERTY_TABS.includes(defaultProperty) ? defaultProperty : 'ECO 888';
+  const normalizedDefault = normalizePropertyName(defaultProperty);
+  document.getElementById('resProperty').value = PROPERTY_TABS.includes(normalizedDefault) ? normalizedDefault : 'ECO 888';
   document.getElementById('resGender').value = 'MALE';
   document.getElementById('resOccupants').value = '1';
   document.getElementById('resSubjectToOccupancy').value = 'NO';
@@ -1056,7 +1387,7 @@ window.openEditReservationModal = function(idx) {
   document.getElementById('resDaysBeforeMoveIn').value = rec.daysBeforeMoveIn ?? '';
 
   document.getElementById('resUnitNumberType').value = rec.unitNumberType || '';
-  document.getElementById('resProperty').value = rec.property || 'ECO 888';
+  document.getElementById('resProperty').value = normalizePropertyName(rec.property) || 'ECO 888';
   document.getElementById('resMonthlyRate').value = rec.monthlyRentalRate ?? 0;
   document.getElementById('resReservationFee').value = rec.reservationFee ?? 0;
   document.getElementById('resReservationNonRefundableOn').value = rec.reservationNonRefundableOn || '';
@@ -1105,8 +1436,9 @@ function collectReservationRecord() {
   const addons = collectAddonRows();
   const addonsSummary = addons.map(a => `${a.item || 'Item'}: ₱${Number(a.amount || 0).toLocaleString()}`).join(' | ');
   const dateSentVal = document.getElementById('resDateSent')?.value || '';
+  const prop = normalizePropertyName(document.getElementById('resProperty').value);
 
-  return {
+  return enrichRecordForTemplate({
     id: existingCtrl || ('RES-' + Date.now()),
     controlNumber: existingCtrl || ('RES-' + Date.now()),
     sheetRow: document.getElementById('resSheetRow').value || '',
@@ -1128,7 +1460,8 @@ function collectReservationRecord() {
     daysBeforeMoveIn: document.getElementById('resDaysBeforeMoveIn').value.trim(),
     targetMoveInDate: document.getElementById('resTargetMoveIn').value,
     unitNumberType: document.getElementById('resUnitNumberType').value.trim(),
-    property: document.getElementById('resProperty').value,
+    property: prop,
+    propertyAddress: resolvePropertyAddress(prop),
     monthlyRentalRate: Number(document.getElementById('resMonthlyRate').value) || 0,
     reservationFee: Number(document.getElementById('resReservationFee').value) || 0,
     reservationNonRefundableOn: document.getElementById('resReservationNonRefundableOn').value,
@@ -1155,14 +1488,15 @@ function collectReservationRecord() {
     status: document.getElementById('resStatus').value || 'Reserved',
     dateSent: dateSentVal,
     'Date Sent': dateSentVal
-  };
+  }, prop);
 }
 
 window.convertReservationToContract = function(idx) {
   const res = recordsByTab[RESERVATION_TAB]?.[idx];
   if (!res) return;
 
-  const targetProp = PROPERTY_TABS.includes(res.property) ? res.property : 'ECO 888';
+  const normalizedProp = normalizePropertyName(res.property);
+  const targetProp = PROPERTY_TABS.includes(normalizedProp) ? normalizedProp : 'ECO 888';
   activeTab = targetProp;
   renderTabsBar();
   openNewContractModal();
@@ -1189,9 +1523,15 @@ window.convertReservationToContract = function(idx) {
 };
 
 window.generateReservationDoc = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`RES-${idx}`)) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
+
+  const enrichedRow = enrichRecordForTemplate(row, row.property);
+  Object.assign(row, enrichedRow);
 
   const autoInsertSignature = document.getElementById('autoInsertSignatureToggle')?.checked ?? true;
   setLoading(true, `Generating Reservation Contract for ${row.fullName}...`);
@@ -1202,7 +1542,7 @@ window.generateReservationDoc = async function(idx) {
       templateId: RESERVATION_TEMPLATE_ID,
       folderId: RESERVATION_OUTPUT_FOLDER_ID,
       autoInsertSignature,
-      record: row
+      record: enrichedRow
     });
 
     row.controlNumber = res.controlNumber || row.controlNumber;
@@ -1217,7 +1557,7 @@ window.generateReservationDoc = async function(idx) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Reservation Doc Generated', 'ok');
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Reservation Contract Generated',
@@ -1227,22 +1567,26 @@ window.generateReservationDoc = async function(idx) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Reservation Generation Failed',
       message: 'Reservation Contract generation failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.insertReservationRepSignature = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`RES-SIGN-${idx}`)) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.docUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -1251,7 +1595,10 @@ window.insertReservationRepSignature = async function(idx) {
     return;
   }
   const repName = row.authorizedRepresentative || prompt('Enter Authorized Representative (e.g. Property Representative Gray or Marla):', '');
-  if (!repName || !repName.trim()) return;
+  if (!repName || !repName.trim()) {
+    releaseLock();
+    return;
+  }
   row.authorizedRepresentative = repName.trim();
 
   setLoading(true, `Inserting ${row.authorizedRepresentative}'s signature...`);
@@ -1259,12 +1606,12 @@ window.insertReservationRepSignature = async function(idx) {
     const res = await callBackend({
       action: 'insertRepSignature',
       tab: RESERVATION_TAB,
-      record: Object.assign({}, row, { tab: RESERVATION_TAB })
+      record: enrichRecordForTemplate(Object.assign({}, row, { tab: RESERVATION_TAB }), row.property)
     });
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Signature Inserted',
@@ -1273,22 +1620,26 @@ window.insertReservationRepSignature = async function(idx) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Signature Failed',
       message: 'Signature insertion failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.emailReservationContract = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`RES-EMAIL-${idx}`)) return;
   const row = recordsByTab[RESERVATION_TAB]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.email) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Missing Email Address',
@@ -1297,6 +1648,7 @@ window.emailReservationContract = async function(idx) {
     return;
   }
   if (!row.docUrl && !row.pdfUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -1310,7 +1662,7 @@ window.emailReservationContract = async function(idx) {
     const res = await callBackend({
       action: 'emailSignedContract',
       tab: RESERVATION_TAB,
-      record: Object.assign({}, row, { tab: RESERVATION_TAB })
+      record: enrichRecordForTemplate(Object.assign({}, row, { tab: RESERVATION_TAB }), row.property)
     });
     const sentDate = res.dateSent || todayIso();
     row.status = 'Sent';
@@ -1319,21 +1671,21 @@ window.emailReservationContract = async function(idx) {
     saveStorage();
     renderTabsBar();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Reservation Emailed',
       message: `Reservation Contract emailed to ${row.email} and marked as Sent.`
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Email Failed',
       message: 'Email failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
@@ -1399,7 +1751,9 @@ window.openEditContractModal = function(idx) {
 
   fields.forEach(id => {
     const el = document.getElementById(id);
-    if (el && rec[id] !== undefined) el.value = rec[id];
+    if (el && rec[id] !== undefined) {
+      el.value = id === 'property' ? (normalizePropertyName(rec[id]) || activeTab) : rec[id];
+    }
   });
 
   const chk = rec.checklist || {};
@@ -1439,15 +1793,16 @@ function collectFormRecord() {
   });
 
   const fullName = document.getElementById('fullName').value.trim();
-  const prop = document.getElementById('property').value;
+  const prop = normalizePropertyName(document.getElementById('property').value);
   const existingCtrl = document.getElementById('controlNumber').value.trim();
 
-  return {
+  return enrichRecordForTemplate({
     id: existingCtrl || ('CTRL-' + Date.now()),
     sheetRow: document.getElementById('sheetRow').value || '',
     controlNumber: existingCtrl,
     tab: prop,
     property: prop,
+    propertyAddress: resolvePropertyAddress(prop),
     unitNo: document.getElementById('unitNo').value.trim(),
     tenantStatus: document.getElementById('tenantStatus')?.value || 'New',
     stayType: document.getElementById('stayType').value,
@@ -1506,7 +1861,7 @@ function collectFormRecord() {
     docUrl: document.getElementById('docUrl').value || '',
     folderUrl: document.getElementById('folderUrl').value || '',
     checklist
-  };
+  }, prop);
 }
 
 function readFileAttachment(fileInputId) {
@@ -1533,12 +1888,15 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
     recordsByTab[targetTab] = [];
   }
 
+  const isSpecialTab = targetTab === RESERVATION_TAB || targetTab === RENEWAL_TAB;
+  const enriched = enrichRecordForTemplate(record, isSpecialTab ? record.property : targetTab);
+
   let savedIndex;
   if (editIdxStr !== '' && Number(editIdxStr) >= 0 && Number(editIdxStr) < recordsByTab[targetTab].length) {
     savedIndex = Number(editIdxStr);
-    recordsByTab[targetTab][savedIndex] = record;
+    recordsByTab[targetTab][savedIndex] = enriched;
   } else {
-    recordsByTab[targetTab].push(record);
+    recordsByTab[targetTab].push(enriched);
     savedIndex = recordsByTab[targetTab].length - 1;
   }
 
@@ -1548,11 +1906,12 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
   renderTable();
 
   try {
-    const isSpecialTab = targetTab === RESERVATION_TAB || targetTab === RENEWAL_TAB;
     const payload = {
       action: 'saveContract',
       tab: targetTab,
-      record: Object.assign({}, record, { property: isSpecialTab ? record.property : targetTab })
+      record: Object.assign({}, enriched, {
+        property: isSpecialTab ? enriched.property : targetTab
+      })
     };
     const res = await callBackend(payload);
     if (res.sheetRow) {
@@ -1569,7 +1928,6 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
 }
 
 async function generateContractForIndex(idx, idAttachment = null) {
-  if (isBusy) return;
   const tab = activeTab;
   if (tab === RESERVATION_TAB) {
     await generateReservationDoc(idx);
@@ -1579,8 +1937,16 @@ async function generateContractForIndex(idx, idAttachment = null) {
     await generateRenewalDoc(idx);
     return;
   }
+
+  if (!acquireLock(`CONTRACT-${tab}-${idx}`)) return;
   const row = recordsByTab[tab]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
+
+  const enrichedRow = enrichRecordForTemplate(row, tab);
+  Object.assign(row, enrichedRow);
 
   const autoInsertSignature = document.getElementById('autoInsertSignatureToggle')?.checked ?? true;
   const cachedRes = reservationCacheByRecord[row.id] || null;
@@ -1593,7 +1959,9 @@ async function generateContractForIndex(idx, idAttachment = null) {
       autoInsertSignature,
       reservationInfo: cachedRes,
       idAttachment,
-      ...row
+      ...enrichedRow,
+      property: enrichedRow.property || tab,
+      tab
     });
 
     row.controlNumber = res.controlNumber || row.controlNumber;
@@ -1608,7 +1976,7 @@ async function generateContractForIndex(idx, idAttachment = null) {
     renderTabsBar();
     renderTable();
     setSyncBadge('Contract Generated', 'ok');
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Contract Generated',
@@ -1618,14 +1986,14 @@ async function generateContractForIndex(idx, idAttachment = null) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Generation Failed',
       message: 'Contract generation failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 }
 
@@ -1634,10 +2002,14 @@ window.generateRowContract = async function(idx) {
 };
 
 window.insertRowRepSignature = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`SIGN-${activeTab}-${idx}`)) return;
   const row = recordsByTab[activeTab]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.docUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -1646,16 +2018,22 @@ window.insertRowRepSignature = async function(idx) {
     return;
   }
   const repName = row.propertyRep || prompt('Enter Property Representative name (e.g. Property Representative Gray or Marla):', '');
-  if (!repName || !repName.trim()) return;
+  if (!repName || !repName.trim()) {
+    releaseLock();
+    return;
+  }
   row.propertyRep = repName.trim();
 
   setLoading(true, `Inserting ${row.propertyRep}'s signature...`);
   try {
-    const res = await callBackend({ action: 'insertRepSignature', record: row });
+    const res = await callBackend({
+      action: 'insertRepSignature',
+      record: enrichRecordForTemplate(row, activeTab)
+    });
     if (res.pdfUrl) row.pdfUrl = res.pdfUrl;
     saveStorage();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Signature Inserted',
@@ -1664,22 +2042,26 @@ window.insertRowRepSignature = async function(idx) {
       pdfUrl: row.pdfUrl
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Signature Failed',
       message: 'Signature insertion failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.emailRowContract = async function(idx) {
-  if (isBusy) return;
+  if (!acquireLock(`EMAIL-${activeTab}-${idx}`)) return;
   const row = recordsByTab[activeTab]?.[idx];
-  if (!row) return;
+  if (!row) {
+    releaseLock();
+    return;
+  }
   if (!row.email) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Missing Email Address',
@@ -1688,6 +2070,7 @@ window.emailRowContract = async function(idx) {
     return;
   }
   if (!row.pdfUrl && !row.docUrl) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Document Required',
@@ -1698,31 +2081,35 @@ window.emailRowContract = async function(idx) {
 
   setLoading(true, `Emailing contract PDF to ${row.email}...`);
   try {
-    const res = await callBackend({ action: 'emailSignedContract', record: row });
+    const res = await callBackend({
+      action: 'emailSignedContract',
+      record: enrichRecordForTemplate(row, activeTab)
+    });
     row.status = 'Sent';
     row.dateSent = res.dateSent || todayIso();
     saveStorage();
     renderTabsBar();
     renderTable();
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Contract Emailed',
       message: `Contract emailed to ${row.email} and marked as Sent.`
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Email Failed',
       message: 'Email failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 };
 
 window.deleteRowRecord = async function(idx) {
+  if (isBusy) return;
   const tab = activeTab;
   const row = recordsByTab[tab]?.[idx];
   if (!row) return;
@@ -1749,10 +2136,12 @@ window.deleteRowRecord = async function(idx) {
 };
 
 async function fetchReservationForCurrentForm() {
-  if (isBusy) return;
+  if (!acquireLock('FETCH-RES')) return;
   const fullName = document.getElementById('fullName').value.trim();
   const unitNo = document.getElementById('unitNo').value.trim();
+  const property = document.getElementById('property')?.value.trim();
   if (!fullName || !unitNo) {
+    releaseLock();
     await notifyUser({
       type: 'warning',
       title: 'Missing Information',
@@ -1766,11 +2155,16 @@ async function fetchReservationForCurrentForm() {
     const data = await callBackend({ action: 'fetchReservationData', fullName, unitNo });
     const info = data.reservation;
     if (!info || !info.matched) {
-      setLoading(false);
+      releaseLock();
+      const prevMatch = findPreviousTenantContract(fullName, property, unitNo);
+      if (prevMatch) {
+        applyPreviousContractToForm(prevMatch, { overwriteExisting: true });
+        return;
+      }
       await notifyUser({
         type: 'info',
         title: 'No Reservation Match',
-        message: info?.message || 'No matching reservation record found.'
+        message: info?.message || 'No matching reservation or previous contract record found.'
       });
       return;
     }
@@ -1787,19 +2181,19 @@ async function fetchReservationForCurrentForm() {
       `Matched (${info.matchType}): Fee ₱${Number(info.reservationFee || 0).toLocaleString()} | Res. Non-Refundable: ${info.reservNonRefundableOn || 'N/A'} | Move-In: ${info.targetMoveInDate || 'N/A'} | Days Before Move-In: ${info.daysBeforeMoveIn ?? 'N/A'}`;
     banner.classList.remove('hidden');
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Lookup Failed',
       message: 'Reservation fetch error: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 }
 
 async function generatePendingAuditReport() {
-  if (isBusy) return;
+  if (!acquireLock('AUDIT-REPORT')) return;
   const propTarget = activeTab === RESERVATION_TAB ? 'ECO 888' : activeTab;
   setLoading(true, `Generating Audit Report PDF for ${propTarget}...`);
   try {
@@ -1811,7 +2205,7 @@ async function generatePendingAuditReport() {
     if (res.reportUrl) {
       window.open(res.reportUrl, '_blank', 'noopener');
     }
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Audit Report Generated',
@@ -1819,14 +2213,14 @@ async function generatePendingAuditReport() {
       pdfUrl: res.reportUrl || ''
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Audit Report Failed',
       message: 'Audit report generation failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 }
 
@@ -1855,7 +2249,7 @@ function exportCurrentTabCsv() {
 }
 
 async function pushCurrentTabToSheet() {
-  if (isBusy) return;
+  if (!acquireLock(`PUSH-${activeTab}`)) return;
   const rows = recordsByTab[activeTab] || [];
   setLoading(true, `Pushing ${rows.length} record(s) from ${activeTab} to Master Sheet...`);
   try {
@@ -1864,25 +2258,26 @@ async function pushCurrentTabToSheet() {
       contractsByProperty: { [activeTab]: rows }
     });
     await syncAllFromSheet(true);
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'success',
       title: 'Sheet Updated',
       message: `Pushed ${activeTab} records to Google Sheet.`
     });
   } catch (err) {
-    setLoading(false);
+    releaseLock();
     await notifyUser({
       type: 'error',
       title: 'Push Failed',
       message: 'Push to sheet failed: ' + err.message
     });
   } finally {
-    setLoading(false);
+    releaseLock();
   }
 }
 
 async function clearCurrentPropertyTab() {
+  if (isBusy) return;
   const confirmed = await showConfirmModal(
     'Clear Tab',
     `Delete all rows in "${activeTab}" locally and in the Master Sheet?`,
@@ -1903,6 +2298,9 @@ async function clearCurrentPropertyTab() {
 }
 
 function bindEvents() {
+  if (eventsBound) return;
+  eventsBound = true;
+
   document.getElementById('ribbonTabHome').addEventListener('click', () => {
     document.getElementById('ribbonTabHome').classList.add('ribbon-btn-active');
     document.getElementById('ribbonTabData').classList.remove('ribbon-btn-active');
@@ -1937,7 +2335,7 @@ function bindEvents() {
 
   document.getElementById('renewalForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (!acquireLock('SAVE-REN')) return;
     const record = collectRenewalFormRecord();
     const editIdxStr = document.getElementById('renEditingRowIndex').value;
     setLoading(true, 'Saving renewal record to RENEWAL tab...');
@@ -1945,21 +2343,21 @@ function bindEvents() {
       await saveRecordToTab(RENEWAL_TAB, record, editIdxStr);
       closeRenewalModal();
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save Failed',
         message: 'Failed to save renewal record: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 
   document.getElementById('saveAndGenerateRenewalBtn')?.addEventListener('click', async () => {
-    if (isBusy) return;
     const form = document.getElementById('renewalForm');
     if (!form || !form.reportValidity()) return;
+    if (!acquireLock('SAVE-GEN-REN')) return;
 
     const record = collectRenewalFormRecord();
     const editIdxStr = document.getElementById('renEditingRowIndex').value;
@@ -1967,22 +2365,23 @@ function bindEvents() {
     try {
       const savedIdx = await saveRecordToTab(RENEWAL_TAB, record, editIdxStr);
       closeRenewalModal();
-      setLoading(false);
+      releaseLock();
       await generateRenewalDoc(savedIdx);
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save & Generate Failed',
         message: 'Failed to save & generate renewal letter: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 
-  document.getElementById('tenantStatus')?.addEventListener('change', (e) => {
-    if (e.target.value === 'Renewal') {
+  document.getElementById('tenantStatus')?.addEventListener('change', async (e) => {
+    const val = e.target.value;
+    if (val === 'Renewal') {
       const prefill = {
         fullName: document.getElementById('fullName').value,
         email: document.getElementById('email').value,
@@ -1998,8 +2397,32 @@ function bindEvents() {
       closeContractModal();
       e.target.value = 'New';
       openRenewalModal(prefill);
+      return;
+    }
+    if (val && val !== 'New' && document.getElementById('editingRowIndex').value === '') {
+      await fetchPreviousContractForForm(true);
     }
   });
+
+  document.getElementById('fetchPrevContractBtn')?.addEventListener('click', () => {
+    fetchPreviousContractForForm(false);
+  });
+
+  const tryAutoFetchPreviousContract = () => {
+    if (document.getElementById('editingRowIndex')?.value !== '') return;
+    const fullName = document.getElementById('fullName')?.value.trim();
+    const property = document.getElementById('property')?.value.trim();
+    const unitNo = document.getElementById('unitNo')?.value.trim();
+    if (!fullName || (!property && !unitNo)) return;
+    const match = findPreviousTenantContract(fullName, property, unitNo);
+    if (match) {
+      applyPreviousContractToForm(match, { overwriteExisting: false });
+    }
+  };
+
+  document.getElementById('fullName')?.addEventListener('blur', tryAutoFetchPreviousContract);
+  document.getElementById('unitNo')?.addEventListener('blur', tryAutoFetchPreviousContract);
+  document.getElementById('property')?.addEventListener('change', tryAutoFetchPreviousContract);
 
   document.getElementById('resTargetMoveIn').addEventListener('change', updateDaysBeforeMoveIn);
   document.querySelectorAll('.res-calc-trigger').forEach(el => {
@@ -2015,7 +2438,7 @@ function bindEvents() {
 
   document.getElementById('reservationForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (!acquireLock('SAVE-RES')) return;
     const record = collectReservationRecord();
     const editIdxStr = document.getElementById('resEditingRowIndex').value;
     const idAttachment = await readFileAttachment('resIdUpload');
@@ -2035,21 +2458,21 @@ function bindEvents() {
       await saveRecordToTab(RESERVATION_TAB, record, editIdxStr);
       closeReservationModal();
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save Failed',
         message: 'Failed to save reservation: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 
   document.getElementById('saveAndGenerateReservationBtn').addEventListener('click', async () => {
-    if (isBusy) return;
     const form = document.getElementById('reservationForm');
     if (!form.reportValidity()) return;
+    if (!acquireLock('SAVE-GEN-RES')) return;
 
     const record = collectReservationRecord();
     const editIdxStr = document.getElementById('resEditingRowIndex').value;
@@ -2069,17 +2492,17 @@ function bindEvents() {
       }
       const savedIdx = await saveRecordToTab(RESERVATION_TAB, record, editIdxStr);
       closeReservationModal();
-      setLoading(false);
+      releaseLock();
       await generateReservationDoc(savedIdx);
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save & Generate Failed',
         message: 'Failed to save & generate reservation contract: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 
@@ -2112,7 +2535,7 @@ function bindEvents() {
 
   document.getElementById('contractForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (!acquireLock('SAVE-CONTRACT')) return;
     const record = collectFormRecord();
     const editIdxStr = document.getElementById('editingRowIndex').value;
     setLoading(true, 'Saving contract to ledger...');
@@ -2120,21 +2543,22 @@ function bindEvents() {
       await saveRecordToTab(record.property, record, editIdxStr);
       closeContractModal();
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save Failed',
         message: 'Failed to save contract: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 
   document.getElementById('saveAndGenerateBtn').addEventListener('click', async () => {
-    if (isBusy) return;
     const form = document.getElementById('contractForm');
     if (!form.reportValidity()) return;
+    if (!acquireLock('SAVE-GEN-CONTRACT')) return;
+
     const record = collectFormRecord();
     const editIdxStr = document.getElementById('editingRowIndex').value;
     const idAttachment = await readFileAttachment('idFileInput');
@@ -2143,23 +2567,23 @@ function bindEvents() {
     try {
       const savedIdx = await saveRecordToTab(record.property, record, editIdxStr);
       closeContractModal();
-      setLoading(false);
+      releaseLock();
       await generateContractForIndex(savedIdx, idAttachment);
     } catch (err) {
-      setLoading(false);
+      releaseLock();
       await notifyUser({
         type: 'error',
         title: 'Save & Generate Failed',
         message: 'Failed to save & generate contract: ' + err.message
       });
     } finally {
-      setLoading(false);
+      releaseLock();
     }
   });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  setLoading(false);
+  releaseLock();
   loadStorage();
   renderChecklistInputs();
   renderAddonRowsFromList([]);

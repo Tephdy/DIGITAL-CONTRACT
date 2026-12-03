@@ -658,7 +658,12 @@
 
         <!-- Section 1: Property & Lease Details -->
         <div class="section-card">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-[#217346] mb-3">1. Property & Lease Terms</h3>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-[#217346]">1. Property & Lease Terms</h3>
+            <button type="button" id="fetchPrevContractBtn" class="px-2.5 py-1 rounded bg-emerald-50 text-[#217346] border border-emerald-300 text-[11px] font-semibold hover:bg-emerald-100 transition">
+              Fetch Prev. Contract
+            </button>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label class="field-label" for="property">Property / Building</label>
@@ -679,9 +684,12 @@
               <input type="text" id="unitNo" class="field-input" placeholder="e.g. 502" required />
             </div>
             <div>
-              <label class="field-label" for="tenantStatus">Status (New / Renewal)</label>
+              <label class="field-label" for="tenantStatus">Status (New / Extended / Renewal)</label>
               <select id="tenantStatus" class="field-input">
                 <option value="New">New</option>
+                <option value="Extended Trial">Extended Trial</option>
+                <option value="2nd Extended Trial">2nd Extended Trial</option>
+                <option value="3rd Extended Trial">3rd Extended Trial</option>
                 <option value="Renewal">Renewal</option>
               </select>
             </div>
@@ -703,6 +711,7 @@
                 <option value="1 Year"></option>
                 <option value="Trial"></option>
                 <option value="Initial Trial"></option>
+                <option value="1st Extended Trial"></option>
                 <option value="2nd Extended Trial"></option>
                 <option value="3rd Extended Trial"></option>
               </datalist>
