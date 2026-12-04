@@ -86,6 +86,24 @@
       color: #334155;
       font-weight: 600;
     }
+    .signature-line-block {
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      min-height: 76px;
+    }
+    .signature-above-slot {
+      min-height: 54px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-start;
+      padding-bottom: 4px;
+      overflow: hidden;
+    }
+    .signature-rule {
+      border-top: 1px solid #0f172a;
+      padding-top: 5px;
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -1057,12 +1075,9 @@
         </div>
 
         <div id="customNotifyLinks" class="hidden flex flex-wrap gap-2 pt-1">
-          <a id="customNotifyDocLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-emerald-50 text-[#217346] border border-emerald-200 text-xs font-semibold hover:bg-emerald-100">
-            Open Google Doc
-          </a>
-          <a id="customNotifyPdfLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold hover:bg-blue-100">
-            Open PDF
-          </a>
+          <button type="button" id="customNotifyOpenInViewerBtn" class="px-3 py-1.5 rounded-lg bg-emerald-50 text-[#217346] border border-emerald-200 text-xs font-semibold hover:bg-emerald-100">
+            Open in Document Viewer &amp; Sign
+          </button>
         </div>
       </div>
 
@@ -1070,6 +1085,202 @@
         <button type="button" id="customNotifyOkBtn" class="px-4 py-1.5 rounded-lg bg-[#217346] text-white text-xs font-semibold hover:bg-[#195a36]">
           OK
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CUSTOM DOCUMENT VIEWER & TENANT SIGNATURE EDITOR MODAL -->
+  <div id="docViewerModal" class="fixed inset-0 z-50 hidden bg-slate-900/65 items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="docViewerTitle">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden my-auto">
+      <!-- Modal Header -->
+      <div class="px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 id="docViewerTitle" class="text-base font-bold">Document Viewer &amp; Tenant Signature Editor</h2>
+            <span id="docViewerControlBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-mono"></span>
+          </div>
+          <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, and save or export.</p>
+        </div>
+        <button type="button" id="closeDocViewerBtn" class="text-white/80 hover:text-white text-xl font-bold px-2">&times;</button>
+      </div>
+
+      <!-- Main Split Workspace -->
+      <div class="flex-1 overflow-y-auto p-5 bg-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left Pane: Editable Document & Live Preview (7 cols) -->
+        <div class="lg:col-span-7 bg-white border border-slate-200 rounded-xl shadow-sm p-6 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+            <div>
+              <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Eve's Residences • In-App Document Editor</span>
+              <h3 id="previewDocHeading" class="text-sm font-bold text-slate-900">LEASE / RENEWAL / RESERVATION AGREEMENT</h3>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" id="toggleEmbedFrameBtn" class="hidden px-2.5 py-1 rounded border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100">
+                Toggle Embedded File
+              </button>
+              <button type="button" id="toggleRawEditBtn" class="px-2.5 py-1 rounded border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                Edit Clauses
+              </button>
+            </div>
+          </div>
+
+          <!-- Optional Embedded Google Doc / PDF Preview inside Modal (No New Tab) -->
+          <div id="embeddedDocFrameWrap" class="hidden border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+            <iframe id="embeddedDocFrame" title="Embedded Document Preview" class="w-full h-80 border-0 bg-white"></iframe>
+          </div>
+
+          <!-- Structured Editable Fields -->
+          <div id="docEditableFieldsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label class="field-label" for="viewerTenantName">Tenant Full Name</label>
+              <input type="text" id="viewerTenantName" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerControlNo">Control Number</label>
+              <input type="text" id="viewerControlNo" class="field-input" readonly />
+            </div>
+            <div>
+              <label class="field-label" for="viewerProperty">Property</label>
+              <input type="text" id="viewerProperty" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerUnitNo">Unit No.</label>
+              <input type="text" id="viewerUnitNo" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerStartDate">Start Date</label>
+              <input type="date" id="viewerStartDate" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerEndDate">End Date</label>
+              <input type="date" id="viewerEndDate" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerRate">Rate / Amount (₱)</label>
+              <input type="text" id="viewerRate" class="field-input" />
+            </div>
+            <div>
+              <label class="field-label" for="viewerSignedDate">Tenant Signature Date</label>
+              <input type="date" id="viewerSignedDate" class="field-input" />
+            </div>
+          </div>
+
+          <!-- Optional Editable Agreement Notes / Clauses -->
+          <div id="docClauseEditorBox" class="hidden">
+            <label class="field-label" for="viewerAgreementText">Agreement Terms / Custom Clauses (Editable)</label>
+            <textarea id="viewerAgreementText" rows="5" class="field-input leading-relaxed"></textarea>
+          </div>
+
+          <!-- Rendered Document & Live Signature Block -->
+          <div id="liveDocumentPaper" class="border border-slate-300 rounded-lg p-5 bg-white space-y-4 text-xs text-slate-800">
+            <div class="flex items-start justify-between border-b border-slate-300 pb-3">
+              <div>
+                <div class="font-bold text-sm text-slate-900">EVE'S RESIDENCES</div>
+                <div class="text-[11px] text-slate-600">Lease &amp; Occupancy Agreement Record</div>
+              </div>
+              <div class="text-right font-mono text-[11px] text-slate-600">
+                <div>CTRL: <strong id="paperCtrlText">—</strong></div>
+                <div>DATE: <strong id="paperDateText">—</strong></div>
+              </div>
+            </div>
+
+            <p id="paperSummaryParagraph" class="leading-relaxed text-slate-700"></p>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-8 pt-6 border-t border-dashed border-slate-300">
+              <!-- Tenant Signature Slot: Signature sits directly above Tenant Name -->
+              <div class="signature-line-block">
+                <div id="paperTenantSignatureTop" class="signature-above-slot">
+                  <img id="paperTenantSigImg" alt="Tenant Signature" class="max-h-12 max-w-[220px] object-contain hidden" />
+                  <span id="paperTenantTypedSig" class="font-serif italic text-xl leading-none text-slate-900 hidden"></span>
+                  <span id="paperTenantSigPlaceholder" class="text-[11px] italic text-slate-400">Signature here</span>
+                </div>
+                <div class="signature-rule">
+                  <div class="text-xs font-bold uppercase tracking-wide text-slate-900" id="paperTenantNameCaption">
+                    SAMPLE TENANT 1
+                  </div>
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mt-0.5">
+                    NAME/SIGNATURE
+                  </div>
+                </div>
+              </div>
+
+              <!-- Representative Slot: Rep signature / name sits above the line -->
+              <div class="signature-line-block">
+                <div class="signature-above-slot">
+                  <span id="paperRepName" class="font-serif italic text-base leading-none text-slate-800">Property Representative</span>
+                </div>
+                <div class="signature-rule flex items-center justify-between gap-2">
+                  <div>
+                    <div class="text-xs font-bold uppercase tracking-wide text-slate-900">
+                      AUTHORIZED REPRESENTATIVE
+                    </div>
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mt-0.5">
+                      EVE'S RESIDENCES MANAGEMENT
+                    </div>
+                  </div>
+                  <span id="paperDocStatusTag" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 shrink-0">Pending</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Pane: Tenant Signature Pad & Actions (5 cols) -->
+        <div class="lg:col-span-5 space-y-4">
+          <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Tenant Signature Pad</h3>
+              <div class="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]">
+                <button type="button" id="sigModeDrawBtn" class="px-2.5 py-1 rounded-md bg-slate-900 text-white font-semibold">Draw</button>
+                <button type="button" id="sigModeTypeBtn" class="px-2.5 py-1 rounded-md text-slate-600 font-semibold">Type</button>
+              </div>
+            </div>
+
+            <!-- Draw Canvas Mode -->
+            <div id="sigDrawPanel" class="space-y-2">
+              <div class="border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 overflow-hidden">
+                <canvas id="tenantSignatureCanvas" width="440" height="170" class="w-full h-40 touch-none cursor-crosshair block bg-white"></canvas>
+              </div>
+              <div class="flex items-center justify-between text-[11px] text-slate-500">
+                <span>Sign with mouse, stylus, or finger</span>
+                <button type="button" id="clearSignaturePadBtn" class="text-rose-600 font-semibold hover:underline">
+                  Clear Pad
+                </button>
+              </div>
+            </div>
+
+            <!-- Type Signature Mode -->
+            <div id="sigTypePanel" class="hidden space-y-2">
+              <label class="field-label" for="typedSignatureInput">Type Tenant Signature</label>
+              <input type="text" id="typedSignatureInput" class="field-input font-serif italic text-base" placeholder="Type full name as signature..." />
+              <p class="text-[11px] text-slate-500">Converts typed name into a clean cursive signature on the document.</p>
+            </div>
+
+            <button type="button" id="applySignatureToDocBtn" class="w-full py-2 rounded-lg bg-[#217346] text-white text-xs font-semibold hover:bg-[#195a36] transition">
+              Apply Signature to Document
+            </button>
+          </div>
+
+          <!-- Save & Export Card -->
+          <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Save &amp; Export Options</h3>
+            <p class="text-[11px] text-slate-500 leading-relaxed">
+              Updates the row details and signature in the ledger, dispatches the signed payload for backend sync, or downloads a signed copy.
+            </p>
+
+            <button type="button" id="saveSignedDocToLedgerBtn" class="w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
+              Save Edits &amp; Signature to Row
+            </button>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button type="button" id="syncSignedDocBackendBtn" class="py-2 px-3 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition">
+                Sync Signed Doc
+              </button>
+              <button type="button" id="downloadSignedHtmlBtn" class="py-2 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition">
+                Download Signed Copy
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1082,120 +1293,8 @@
     </div>
   </div>
 
-  <script>
-    (() => {
-      const modal = document.getElementById('customNotifyModal');
-      const header = document.getElementById('customNotifyHeader');
-      const iconEl = document.getElementById('customNotifyIcon');
-      const titleEl = document.getElementById('customNotifyTitle');
-      const messageEl = document.getElementById('customNotifyMessage');
-      const codeBox = document.getElementById('customNotifyCodeBox');
-      const codeVal = document.getElementById('customNotifyCodeValue');
-      const copyBtn = document.getElementById('customNotifyCopyBtn');
-      const linksBox = document.getElementById('customNotifyLinks');
-      const docLink = document.getElementById('customNotifyDocLink');
-      const pdfLink = document.getElementById('customNotifyPdfLink');
-      const okBtn = document.getElementById('customNotifyOkBtn');
-      const closeBtn = document.getElementById('customNotifyCloseBtn');
+  
 
-      let resolveModal = null;
-
-      const STYLES = {
-        success: { headerBg: 'bg-[#1b5e3a]', okBg: 'bg-[#217346] hover:bg-[#195a36]', icon: '✓', title: 'Success' },
-        error:   { headerBg: 'bg-rose-700',  okBg: 'bg-rose-600 hover:bg-rose-700',   icon: '!', title: 'Error' },
-        warning: { headerBg: 'bg-amber-600', okBg: 'bg-amber-600 hover:bg-amber-700', icon: '⚠', title: 'Notice' },
-        info:    { headerBg: 'bg-blue-700',  okBg: 'bg-blue-700 hover:bg-blue-800',   icon: 'i', title: 'Information' }
-      };
-
-      function closeCustomModal() {
-        modal.classList.add('hidden');
-        modal.classList.remove('flex');
-        if (typeof resolveModal === 'function') {
-          const done = resolveModal;
-          resolveModal = null;
-          done(true);
-        }
-      }
-
-      function showCustomModal(options = {}) {
-        const opts = typeof options === 'string' ? { message: options } : options;
-        const msg = String(opts.message ?? '');
-        const type = opts.type || (
-          /error|failed|invalid|missing|unable|not found/i.test(msg) ? 'error' :
-          /warning|please|select|required/i.test(msg) ? 'warning' : 'success'
-        );
-        const cfg = STYLES[type] || STYLES.success;
-
-        const extractedCtrl = !opts.controlNumber
-          ? (msg.match(/Control\s*#?\s*:?\s*([A-Z0-9_-]+)/i)?.[1] || '')
-          : '';
-        const controlNumber = opts.controlNumber || extractedCtrl;
-
-        header.className = `px-5 py-3.5 text-white flex items-center justify-between ${cfg.headerBg}`;
-        okBtn.className = `px-4 py-1.5 rounded-lg text-white text-xs font-semibold ${cfg.okBg}`;
-        iconEl.textContent = opts.icon || cfg.icon;
-        titleEl.textContent = opts.title || (controlNumber ? 'Contract Generated' : cfg.title);
-        messageEl.textContent = msg;
-
-        if (controlNumber) {
-          codeVal.textContent = controlNumber;
-          copyBtn.textContent = 'Copy';
-          codeBox.classList.remove('hidden');
-        } else {
-          codeBox.classList.add('hidden');
-          codeVal.textContent = '';
-        }
-
-        const hasDoc = Boolean(opts.docUrl);
-        const hasPdf = Boolean(opts.pdfUrl);
-        if (hasDoc || hasPdf) {
-          linksBox.classList.remove('hidden');
-          docLink.classList.toggle('hidden', !hasDoc);
-          pdfLink.classList.toggle('hidden', !hasPdf);
-          if (hasDoc) docLink.href = opts.docUrl;
-          if (hasPdf) pdfLink.href = opts.pdfUrl;
-        } else {
-          linksBox.classList.add('hidden');
-        }
-
-        modal.classList.remove('hidden');
-        modal.classList.add('flex');
-        okBtn.focus();
-
-        return new Promise((resolve) => {
-          resolveModal = resolve;
-        });
-      }
-
-      copyBtn.addEventListener('click', async () => {
-        const text = codeVal.textContent.trim();
-        if (!text) return;
-        try {
-          await navigator.clipboard.writeText(text);
-          copyBtn.textContent = 'Copied!';
-          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
-        } catch (_) {
-          copyBtn.textContent = 'Copy failed';
-        }
-      });
-
-      okBtn.addEventListener('click', closeCustomModal);
-      closeBtn.addEventListener('click', closeCustomModal);
-      modal.addEventListener('click', (e) => {
-        if (e.target === modal) closeCustomModal();
-      });
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
-          closeCustomModal();
-        }
-      });
-
-      window.showCustomModal = showCustomModal;
-      window.alert = (message) => {
-        showCustomModal({ message: String(message ?? '') });
-      };
-    })();
-  </script>
   <script src="script.js"></script>
 </body>
 </html>

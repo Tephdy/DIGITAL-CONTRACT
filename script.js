@@ -1,4 +1,4 @@
-const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyZWs0RBTu0AtYwBjGz6mCHNyMV-ud5enoVqQu1a_r3wb3slxpJmMs7FPOddloRKflvIA/exec';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbx-J-qYjWnzNakTMCTnjmD-wE_fD_pi7GPRgkGWcKRmh7ZEVurgDtm8dOoQzUrfZdpZNg/exec';
 const ROOT_FOLDER_ID = '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI';
 const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
@@ -75,6 +75,40 @@ function firstPositiveNumber(...values) {
   return 0;
 }
 
+function getTenantSignatureValue(rec) {
+  if (!rec || typeof rec !== 'object') return '';
+  return String(
+    rec.tenantSignature ||
+    rec['TENANT SIGNATURE'] ||
+    rec.tenantSignatureDataUrl ||
+    rec.tenantSignatureUrl ||
+    rec.tenantTypedSignature ||
+    ''
+  ).trim();
+}
+
+function toEmbeddableDriveImageUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('data:image/')) return raw;
+  const idMatch = raw.match(/\/d\/([a-zA-Z0-9_-]+)/) || raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch && idMatch[1]) {
+    return `https://drive.google.com/thumbnail?id=${idMatch[1]}&sz=w600`;
+  }
+  return raw;
+}
+
+function applySignatureFieldsToRecord(rec, rawSignatureVal) {
+  const sig = String(rawSignatureVal || '').trim();
+  const isImage = sig.startsWith('data:image/') || /^https?:\/\//i.test(sig);
+  rec.tenantSignature = sig;
+  rec['TENANT SIGNATURE'] = sig;
+  rec.tenantSignatureDataUrl = isImage ? sig : '';
+  rec.tenantTypedSignature = (!isImage && sig) ? sig : '';
+  rec.tenantSigned = Boolean(sig);
+  return rec;
+}
+
 function enrichRecordForTemplate(record, fallbackProperty = '') {
   const r = Object.assign({}, record || {});
   const canonicalProp = normalizePropertyName(r.property || fallbackProperty);
@@ -118,6 +152,8 @@ function enrichRecordForTemplate(record, fallbackProperty = '') {
   if (!toSafeNumber(r.totalAmount) && computedToSettle > 0) {
     r.totalAmount = computedToSettle;
   }
+
+  applySignatureFieldsToRecord(r, getTenantSignatureValue(r));
 
   return r;
 }
@@ -405,6 +441,701 @@ function escapeAttr(str) {
   return String(str ?? '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
 }
 
+// ============================================================
+// IN-APP DOCUMENT VIEWER & TENANT SIGNATURE EDITOR
+// ============================================================
+function ensureDocViewerModal() {
+  if (document.getElementById('docViewerModal')) return;
+
+  const tpl = document.createElement('template');
+  tpl.innerHTML = `
+    <div id="docViewerModal" class="fixed inset-0 z-50 hidden bg-slate-900/65 items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="docViewerTitle">
+      <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden my-auto">
+        <div class="px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 id="docViewerTitle" class="text-base font-bold">Document Viewer &amp; Tenant Signature Editor</h2>
+              <span id="docViewerControlBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-mono"></span>
+            </div>
+            <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, and save or export.</p>
+          </div>
+          <button type="button" id="closeDocViewerBtn" class="text-white/80 hover:text-white text-xl font-bold px-2">&times;</button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-5 bg-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-7 bg-white border border-slate-200 rounded-xl shadow-sm p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Eve's Residences • In-App Document Editor</span>
+                <h3 id="previewDocHeading" class="text-sm font-bold text-slate-900">LEASE / RENEWAL / RESERVATION AGREEMENT</h3>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" id="toggleEmbedFrameBtn" class="hidden px-2.5 py-1 rounded border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100">
+                  Toggle Embedded File
+                </button>
+                <button type="button" id="toggleRawEditBtn" class="px-2.5 py-1 rounded border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  Edit Clauses
+                </button>
+              </div>
+            </div>
+
+            <div id="embeddedDocFrameWrap" class="hidden border border-slate-300 rounded-lg overflow-hidden bg-slate-50">
+              <iframe id="embeddedDocFrame" title="Embedded Document Preview" class="w-full h-80 border-0 bg-white"></iframe>
+            </div>
+
+            <div id="docEditableFieldsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label class="field-label" for="viewerTenantName">Tenant Full Name</label>
+                <input type="text" id="viewerTenantName" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerControlNo">Control Number</label>
+                <input type="text" id="viewerControlNo" class="field-input" readonly />
+              </div>
+              <div>
+                <label class="field-label" for="viewerProperty">Property</label>
+                <input type="text" id="viewerProperty" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerUnitNo">Unit No.</label>
+                <input type="text" id="viewerUnitNo" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerStartDate">Start Date</label>
+                <input type="date" id="viewerStartDate" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerEndDate">End Date</label>
+                <input type="date" id="viewerEndDate" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerRate">Rate / Amount (₱)</label>
+                <input type="text" id="viewerRate" class="field-input" />
+              </div>
+              <div>
+                <label class="field-label" for="viewerSignedDate">Tenant Signature Date</label>
+                <input type="date" id="viewerSignedDate" class="field-input" />
+              </div>
+            </div>
+
+            <div id="docClauseEditorBox" class="hidden">
+              <label class="field-label" for="viewerAgreementText">Agreement Terms / Custom Clauses (Editable)</label>
+              <textarea id="viewerAgreementText" rows="5" class="field-input leading-relaxed"></textarea>
+            </div>
+
+            <div id="liveDocumentPaper" class="border border-slate-300 rounded-lg p-5 bg-slate-50/70 space-y-4 text-xs text-slate-800">
+              <div class="flex items-start justify-between border-b border-slate-300 pb-3">
+                <div>
+                  <div class="font-bold text-sm text-slate-900">EVE'S RESIDENCES</div>
+                  <div class="text-[11px] text-slate-600">Lease &amp; Occupancy Agreement Record</div>
+                </div>
+                <div class="text-right font-mono text-[11px] text-slate-600">
+                  <div>CTRL: <strong id="paperCtrlText">—</strong></div>
+                  <div>DATE: <strong id="paperDateText">—</strong></div>
+                </div>
+              </div>
+
+              <p id="paperSummaryParagraph" class="leading-relaxed text-slate-700"></p>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-dashed border-slate-300">
+                <div class="space-y-1.5">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Tenant Signature</div>
+                  <div class="h-20 bg-white border border-slate-300 rounded-md flex items-center justify-center overflow-hidden px-2">
+                    <img id="paperTenantSigImg" alt="Tenant Signature" class="max-h-16 max-w-full object-contain hidden" />
+                    <span id="paperTenantTypedSig" class="font-serif italic text-lg text-slate-900 hidden"></span>
+                    <span id="paperTenantSigPlaceholder" class="text-[11px] text-slate-400">Awaiting tenant signature</span>
+                  </div>
+                  <div class="border-t border-slate-700 pt-1 text-[11px] font-semibold text-slate-800" id="paperTenantNameCaption">
+                    Tenant Name
+                  </div>
+                </div>
+
+                <div class="space-y-1.5">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Authorized Representative</div>
+                  <div class="h-20 bg-white border border-slate-200 rounded-md flex flex-col items-center justify-center px-2 text-center">
+                    <span id="paperRepName" class="text-xs font-semibold text-slate-800">Property Representative</span>
+                    <span id="paperDocStatusTag" class="mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">Pending</span>
+                  </div>
+                  <div class="border-t border-slate-400 pt-1 text-[11px] text-slate-600">
+                    Eve's Residences Management
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 space-y-4">
+            <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
+              <div class="flex items-center justify-between">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Tenant Signature Pad</h3>
+                <div class="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]">
+                  <button type="button" id="sigModeDrawBtn" class="px-2.5 py-1 rounded-md bg-slate-900 text-white font-semibold">Draw</button>
+                  <button type="button" id="sigModeTypeBtn" class="px-2.5 py-1 rounded-md text-slate-600 font-semibold">Type</button>
+                </div>
+              </div>
+
+              <div id="sigDrawPanel" class="space-y-2">
+                <div class="border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 overflow-hidden">
+                  <canvas id="tenantSignatureCanvas" width="440" height="170" class="w-full h-40 touch-none cursor-crosshair block bg-white"></canvas>
+                </div>
+                <div class="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Sign with mouse, stylus, or finger</span>
+                  <button type="button" id="clearSignaturePadBtn" class="text-rose-600 font-semibold hover:underline">
+                    Clear Pad
+                  </button>
+                </div>
+              </div>
+
+              <div id="sigTypePanel" class="hidden space-y-2">
+                <label class="field-label" for="typedSignatureInput">Type Tenant Signature</label>
+                <input type="text" id="typedSignatureInput" class="field-input font-serif italic text-base" placeholder="Type full name as signature..." />
+                <p class="text-[11px] text-slate-500">Converts typed name into a clean cursive signature on the document.</p>
+              </div>
+
+              <button type="button" id="applySignatureToDocBtn" class="w-full py-2 rounded-lg bg-[#217346] text-white text-xs font-semibold hover:bg-[#195a36] transition">
+                Apply Signature to Document
+              </button>
+            </div>
+
+            <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Save &amp; Export Options</h3>
+              <p class="text-[11px] text-slate-500 leading-relaxed">
+                Updates the row details and tenant signature in the ledger, syncs with the Master Sheet &amp; Google Doc, or downloads a signed copy.
+              </p>
+
+              <button type="button" id="saveSignedDocToLedgerBtn" class="w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
+                Save Edits &amp; Signature to Row
+              </button>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button type="button" id="syncSignedDocBackendBtn" class="py-2 px-3 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition">
+                  Sync Signed Doc
+                </button>
+                <button type="button" id="downloadSignedHtmlBtn" class="py-2 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition">
+                  Download Signed Copy
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  if (tpl.content.firstElementChild) {
+    document.body.appendChild(tpl.content.firstElementChild);
+  }
+}
+
+function initDocViewerController() {
+  ensureDocViewerModal();
+  const modal = document.getElementById('docViewerModal');
+  if (!modal || modal.dataset.initialized === '1') return;
+  modal.dataset.initialized = '1';
+
+  const closeBtn = document.getElementById('closeDocViewerBtn');
+  const toggleRawEditBtn = document.getElementById('toggleRawEditBtn');
+  const toggleEmbedFrameBtn = document.getElementById('toggleEmbedFrameBtn');
+  const embeddedDocFrameWrap = document.getElementById('embeddedDocFrameWrap');
+  const embeddedDocFrame = document.getElementById('embeddedDocFrame');
+  const clauseEditorBox = document.getElementById('docClauseEditorBox');
+
+  const fTenantName = document.getElementById('viewerTenantName');
+  const fControlNo = document.getElementById('viewerControlNo');
+  const fProperty = document.getElementById('viewerProperty');
+  const fUnitNo = document.getElementById('viewerUnitNo');
+  const fStartDate = document.getElementById('viewerStartDate');
+  const fEndDate = document.getElementById('viewerEndDate');
+  const fRate = document.getElementById('viewerRate');
+  const fSignedDate = document.getElementById('viewerSignedDate');
+  const fAgreementText = document.getElementById('viewerAgreementText');
+
+  const badgeEl = document.getElementById('docViewerControlBadge');
+  const subtitleEl = document.getElementById('docViewerSubtitle');
+  const paperCtrlText = document.getElementById('paperCtrlText');
+  const paperDateText = document.getElementById('paperDateText');
+  const paperSummaryParagraph = document.getElementById('paperSummaryParagraph');
+  const paperTenantSigImg = document.getElementById('paperTenantSigImg');
+  const paperTenantTypedSig = document.getElementById('paperTenantTypedSig');
+  const paperTenantSigPlaceholder = document.getElementById('paperTenantSigPlaceholder');
+  const paperTenantNameCaption = document.getElementById('paperTenantNameCaption');
+  const paperRepName = document.getElementById('paperRepName');
+  const paperDocStatusTag = document.getElementById('paperDocStatusTag');
+
+  const sigModeDrawBtn = document.getElementById('sigModeDrawBtn');
+  const sigModeTypeBtn = document.getElementById('sigModeTypeBtn');
+  const sigDrawPanel = document.getElementById('sigDrawPanel');
+  const sigTypePanel = document.getElementById('sigTypePanel');
+  const typedSignatureInput = document.getElementById('typedSignatureInput');
+  const clearPadBtn = document.getElementById('clearSignaturePadBtn');
+  const applySigBtn = document.getElementById('applySignatureToDocBtn');
+
+  const canvas = document.getElementById('tenantSignatureCanvas');
+  const ctx = canvas ? canvas.getContext('2d') : null;
+
+  const saveToRowBtn = document.getElementById('saveSignedDocToLedgerBtn');
+  const syncBackendBtn = document.getElementById('syncSignedDocBackendBtn');
+  const downloadCopyBtn = document.getElementById('downloadSignedHtmlBtn');
+
+  let activeMeta = { tab: activeTab, idx: -1, preferredType: 'doc' };
+  let activeRecord = null;
+  let sigMode = 'draw';
+  let isDrawing = false;
+  let hasDrawnStroke = false;
+  let appliedSignatureImage = '';
+  let appliedTypedSignature = '';
+
+  function toEmbeddableUrl(url) {
+    if (!url) return '';
+    if (/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/.test(url)) {
+      return url.replace(/\/(edit|view).*$/, '/preview');
+    }
+    if (/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.test(url)) {
+      return url.replace(/\/(view|edit).*$/, '/preview');
+    }
+    return url;
+  }
+
+  function configureCanvas() {
+    if (!ctx) return;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0f172a';
+  }
+
+  function clearCanvas() {
+    if (!ctx || !canvas) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    hasDrawnStroke = false;
+  }
+
+  function getCanvasPoint(evt) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+    const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+    const scaleX = rect.width ? (canvas.width / rect.width) : 1;
+    const scaleY = rect.height ? (canvas.height / rect.height) : 1;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY
+    };
+  }
+
+  function startStroke(evt) {
+    if (!ctx || !canvas) return;
+    evt.preventDefault();
+    configureCanvas();
+    const pt = getCanvasPoint(evt);
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+    isDrawing = true;
+  }
+
+  function moveStroke(evt) {
+    if (!isDrawing || !ctx || !canvas) return;
+    evt.preventDefault();
+    const pt = getCanvasPoint(evt);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    hasDrawnStroke = true;
+  }
+
+  function endStroke() {
+    if (!isDrawing || !ctx) return;
+    isDrawing = false;
+    ctx.closePath();
+  }
+
+  if (canvas) {
+    canvas.addEventListener('mousedown', startStroke);
+    canvas.addEventListener('mousemove', moveStroke);
+    window.addEventListener('mouseup', endStroke);
+    canvas.addEventListener('touchstart', startStroke, { passive: false });
+    canvas.addEventListener('touchmove', moveStroke, { passive: false });
+    window.addEventListener('touchend', endStroke);
+  }
+
+  clearPadBtn?.addEventListener('click', () => {
+    clearCanvas();
+    appliedSignatureImage = '';
+    renderPaperPreview();
+  });
+
+  function setSigMode(mode) {
+    sigMode = mode;
+    const isDraw = mode === 'draw';
+    if (sigModeDrawBtn) {
+      sigModeDrawBtn.className = isDraw
+        ? 'px-2.5 py-1 rounded-md bg-slate-900 text-white font-semibold'
+        : 'px-2.5 py-1 rounded-md text-slate-600 font-semibold';
+    }
+    if (sigModeTypeBtn) {
+      sigModeTypeBtn.className = !isDraw
+        ? 'px-2.5 py-1 rounded-md bg-slate-900 text-white font-semibold'
+        : 'px-2.5 py-1 rounded-md text-slate-600 font-semibold';
+    }
+    sigDrawPanel?.classList.toggle('hidden', !isDraw);
+    sigTypePanel?.classList.toggle('hidden', isDraw);
+  }
+
+  sigModeDrawBtn?.addEventListener('click', () => setSigMode('draw'));
+  sigModeTypeBtn?.addEventListener('click', () => setSigMode('type'));
+
+  toggleRawEditBtn?.addEventListener('click', () => {
+    if (!clauseEditorBox || !toggleRawEditBtn) return;
+    const willShow = clauseEditorBox.classList.contains('hidden');
+    clauseEditorBox.classList.toggle('hidden', !willShow);
+    toggleRawEditBtn.textContent = willShow ? 'Hide Clauses' : 'Edit Clauses';
+  });
+
+  toggleEmbedFrameBtn?.addEventListener('click', () => {
+    embeddedDocFrameWrap?.classList.toggle('hidden');
+  });
+
+  function renderPaperPreview() {
+    const tenant = (fTenantName?.value || '').trim() || 'Tenant';
+    const ctrl = (fControlNo?.value || '').trim() || 'N/A';
+    const prop = (fProperty?.value || '').trim() || 'Property';
+    const unit = (fUnitNo?.value || '').trim() || 'Unit';
+    const start = fStartDate?.value || 'TBD';
+    const end = fEndDate?.value || 'TBD';
+    const rate = (fRate?.value || '').trim() || '0.00';
+    const signedDate = fSignedDate?.value || todayIso();
+
+    if (badgeEl) badgeEl.textContent = ctrl;
+    if (paperCtrlText) paperCtrlText.textContent = ctrl;
+    if (paperDateText) paperDateText.textContent = signedDate;
+    if (paperTenantNameCaption) paperTenantNameCaption.textContent = tenant;
+    if (paperRepName) {
+      paperRepName.textContent = (activeRecord && (activeRecord.propertyRep || activeRecord.representative || activeRecord.authorizedRepresentative)) || 'Property Representative';
+    }
+    if (paperDocStatusTag) {
+      paperDocStatusTag.textContent = (activeRecord && activeRecord.status) || 'Pending';
+    }
+
+    const customClause = (fAgreementText?.value || '').trim();
+    if (paperSummaryParagraph) {
+      paperSummaryParagraph.textContent = customClause ||
+        `This agreement covers unit ${unit} at Eve's Residences (${prop}) for ${tenant}, with term period from ${start} to ${end} at ₱${rate}. By signing below, the tenant confirms review and acceptance of the lease terms and move-in details.`;
+    }
+
+    if (appliedSignatureImage && paperTenantSigImg) {
+      paperTenantSigImg.src = toEmbeddableDriveImageUrl(appliedSignatureImage);
+      paperTenantSigImg.classList.remove('hidden');
+      paperTenantTypedSig?.classList.add('hidden');
+      paperTenantSigPlaceholder?.classList.add('hidden');
+    } else if (appliedTypedSignature && paperTenantTypedSig) {
+      paperTenantTypedSig.textContent = appliedTypedSignature;
+      paperTenantTypedSig.classList.remove('hidden');
+      paperTenantSigImg?.classList.add('hidden');
+      paperTenantSigPlaceholder?.classList.add('hidden');
+    } else {
+      paperTenantSigImg?.classList.add('hidden');
+      paperTenantTypedSig?.classList.add('hidden');
+      paperTenantSigPlaceholder?.classList.remove('hidden');
+    }
+  }
+
+  [fTenantName, fProperty, fUnitNo, fStartDate, fEndDate, fRate, fSignedDate, fAgreementText].forEach((el) => {
+    if (!el) return;
+    el.addEventListener('input', renderPaperPreview);
+    el.addEventListener('change', renderPaperPreview);
+  });
+
+  applySigBtn?.addEventListener('click', async () => {
+    if (fSignedDate && !fSignedDate.value) {
+      fSignedDate.value = todayIso();
+    }
+    if (sigMode === 'draw') {
+      if (!hasDrawnStroke || !canvas) {
+        await notifyUser({
+          type: 'warning',
+          title: 'Signature Required',
+          message: 'Please draw the tenant signature on the pad first.'
+        });
+        return;
+      }
+      appliedSignatureImage = canvas.toDataURL('image/png');
+      appliedTypedSignature = '';
+    } else {
+      const typed = (typedSignatureInput?.value || '').trim();
+      if (!typed) {
+        await notifyUser({
+          type: 'warning',
+          title: 'Signature Required',
+          message: 'Please type the tenant signature name first.'
+        });
+        return;
+      }
+      appliedTypedSignature = typed;
+      appliedSignatureImage = '';
+    }
+    renderPaperPreview();
+    await notifyUser({
+      type: 'success',
+      title: 'Signature Applied',
+      message: 'Tenant signature has been placed on the document preview. Click "Sync Signed Doc" to save it to the Sheet & Google Doc.'
+    });
+  });
+
+  function openViewer(data = {}, meta = {}) {
+    activeMeta = {
+      tab: meta.tab || activeTab,
+      idx: typeof meta.idx === 'number' ? meta.idx : -1,
+      preferredType: meta.preferredType || 'doc'
+    };
+    activeRecord = Object.assign({}, data);
+
+    const existingSig = getTenantSignatureValue(data);
+    const isExistingImg = existingSig.startsWith('data:image/') || /^https?:\/\//i.test(existingSig);
+    appliedSignatureImage = isExistingImg ? existingSig : '';
+    appliedTypedSignature = (!isExistingImg && existingSig) ? existingSig : '';
+    clearCanvas();
+    if (typedSignatureInput) typedSignatureInput.value = appliedTypedSignature;
+    setSigMode(appliedTypedSignature && !appliedSignatureImage ? 'type' : 'draw');
+
+    if (fTenantName) fTenantName.value = data.fullName || data.tenantName || '';
+    if (fControlNo) fControlNo.value = data.controlNumber || '';
+    if (fProperty) fProperty.value = data.property || '';
+    if (fUnitNo) fUnitNo.value = data.unitNo || data.unitNumberType || '';
+    if (fStartDate) fStartDate.value = data.rentalStart || data.startExtendedContract || data.targetMoveInDate || data.startDate || '';
+    if (fEndDate) fEndDate.value = data.rentalEnd || data.endExtendedContract || data.endDate || '';
+    const numericRate = firstPositiveNumber(data.rate, data.rentalAmount, data.monthlyRentalRate, data.totalAmount);
+    if (fRate) fRate.value = numericRate ? String(numericRate) : '';
+    if (fSignedDate) fSignedDate.value = data.dateSigned || data.signedDate || todayIso();
+    if (fAgreementText) fAgreementText.value = data.agreementText || '';
+
+    const rawUrl = activeMeta.preferredType === 'pdf'
+      ? (data.pdfUrl || data.docUrl || '')
+      : (data.docUrl || data.pdfUrl || '');
+
+    if (rawUrl && embeddedDocFrame) {
+      embeddedDocFrame.src = toEmbeddableUrl(rawUrl);
+      toggleEmbedFrameBtn?.classList.remove('hidden');
+      embeddedDocFrameWrap?.classList.remove('hidden');
+      if (subtitleEl) subtitleEl.textContent = 'Opened inside in-app document viewer & tenant signature editor.';
+    } else {
+      embeddedDocFrame?.removeAttribute('src');
+      toggleEmbedFrameBtn?.classList.add('hidden');
+      embeddedDocFrameWrap?.classList.add('hidden');
+      if (subtitleEl) subtitleEl.textContent = 'In-app contract preview & tenant signature editor.';
+    }
+
+    renderPaperPreview();
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+  }
+
+  function closeViewer() {
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+  }
+
+  closeBtn?.addEventListener('click', closeViewer);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeViewer();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+      closeViewer();
+    }
+  });
+
+  function getActiveTenantSignaturePayload() {
+    if (appliedSignatureImage) {
+      return {
+        tenantSignature: appliedSignatureImage,
+        'TENANT SIGNATURE': appliedSignatureImage,
+        tenantSignatureDataUrl: appliedSignatureImage,
+        tenantTypedSignature: '',
+        tenantSigned: true
+      };
+    }
+    if (appliedTypedSignature) {
+      return {
+        tenantSignature: appliedTypedSignature,
+        'TENANT SIGNATURE': appliedTypedSignature,
+        tenantSignatureDataUrl: '',
+        tenantTypedSignature: appliedTypedSignature,
+        tenantSigned: true
+      };
+    }
+    return {
+      tenantSignature: '',
+      'TENANT SIGNATURE': '',
+      tenantSignatureDataUrl: '',
+      tenantTypedSignature: '',
+      tenantSigned: false
+    };
+  }
+
+  function buildUpdatedViewerRecord() {
+    const tenantName = (fTenantName?.value || '').trim();
+    const prop = normalizePropertyName((fProperty?.value || '').trim()) || (fProperty?.value || '').trim();
+    const unitVal = (fUnitNo?.value || '').trim();
+    const startVal = fStartDate?.value || '';
+    const endVal = fEndDate?.value || '';
+    const rateNum = toSafeNumber(fRate?.value || 0);
+    const signedDateVal = fSignedDate?.value || todayIso();
+    const sigPayload = getActiveTenantSignaturePayload();
+
+    return Object.assign({}, activeRecord || {}, {
+      fullName: tenantName || (activeRecord && activeRecord.fullName) || '',
+      tenantName: tenantName,
+      controlNumber: (fControlNo?.value || '').trim(),
+      property: prop,
+      unitNo: unitVal,
+      unitNumberType: (activeMeta.tab === RESERVATION_TAB) ? unitVal : ((activeRecord && activeRecord.unitNumberType) || unitVal),
+      rentalStart: startVal,
+      startExtendedContract: (activeMeta.tab === RENEWAL_TAB) ? startVal : ((activeRecord && activeRecord.startExtendedContract) || ''),
+      targetMoveInDate: (activeMeta.tab === RESERVATION_TAB) ? startVal : ((activeRecord && activeRecord.targetMoveInDate) || ''),
+      rentalEnd: endVal,
+      endExtendedContract: (activeMeta.tab === RENEWAL_TAB) ? endVal : ((activeRecord && activeRecord.endExtendedContract) || ''),
+      rate: rateNum,
+      rentalAmount: rateNum,
+      monthlyRentalRate: (activeMeta.tab === RESERVATION_TAB) ? rateNum : ((activeRecord && activeRecord.monthlyRentalRate) || rateNum),
+      dateSigned: signedDateVal,
+      signedDate: signedDateVal,
+      agreementText: (fAgreementText?.value || '').trim(),
+      ...sigPayload
+    });
+  }
+
+  saveToRowBtn?.addEventListener('click', async () => {
+    const updated = buildUpdatedViewerRecord();
+    const targetTab = activeMeta.tab || activeTab;
+    const targetIdx = activeMeta.idx;
+
+    if (targetIdx >= 0 && Array.isArray(recordsByTab[targetTab]) && recordsByTab[targetTab][targetIdx]) {
+      recordsByTab[targetTab][targetIdx] = enrichRecordForTemplate(
+        Object.assign({}, recordsByTab[targetTab][targetIdx], updated),
+        PROPERTY_TABS.includes(targetTab) ? targetTab : updated.property
+      );
+      activeRecord = Object.assign({}, recordsByTab[targetTab][targetIdx]);
+      saveStorage();
+      renderTabsBar();
+      renderTable();
+    }
+
+    window.dispatchEvent(new CustomEvent('tenantContractSigned', { detail: updated }));
+
+    await notifyUser({
+      type: 'success',
+      title: 'Saved to Row',
+      controlNumber: updated.controlNumber || '',
+      message: 'Contract edits and tenant signature saved to the active ledger row.'
+    });
+  });
+
+  syncBackendBtn?.addEventListener('click', async () => {
+    if (!acquireLock('SYNC-SIGNED-DOC')) return;
+    const updated = buildUpdatedViewerRecord();
+    const targetTab = activeMeta.tab || activeTab;
+    const targetIdx = activeMeta.idx;
+
+    setLoading(true, 'Syncing edited & tenant-signed contract...');
+    try {
+      const enriched = enrichRecordForTemplate(
+        Object.assign({}, updated, {
+          tab: targetTab,
+          property: (targetTab === RESERVATION_TAB || targetTab === RENEWAL_TAB) ? updated.property : targetTab
+        }),
+        PROPERTY_TABS.includes(targetTab) ? targetTab : updated.property
+      );
+
+      if (targetIdx >= 0 && Array.isArray(recordsByTab[targetTab]) && recordsByTab[targetTab][targetIdx]) {
+        recordsByTab[targetTab][targetIdx] = enriched;
+        saveStorage();
+        renderTabsBar();
+        renderTable();
+      }
+
+      window.dispatchEvent(new CustomEvent('syncSignedContractRequest', { detail: enriched }));
+
+      const hasTenantSig = Boolean(getTenantSignatureValue(enriched));
+      const useInsertEndpoint = hasTenantSig && Boolean(enriched.docUrl);
+
+      const res = await callBackend({
+        action: useInsertEndpoint ? 'insertTenantSignature' : 'saveContract',
+        tab: targetTab,
+        rootFolderId: ROOT_FOLDER_ID,
+        record: enriched
+      });
+
+      const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'] ?? getTenantSignatureValue(enriched);
+      const isReturnedImg = returnedSig.startsWith('data:image/') || /^https?:\/\//i.test(returnedSig);
+      appliedSignatureImage = isReturnedImg ? returnedSig : '';
+      appliedTypedSignature = (!isReturnedImg && returnedSig) ? returnedSig : '';
+
+      if (targetIdx >= 0 && recordsByTab[targetTab]?.[targetIdx]) {
+        const targetRec = recordsByTab[targetTab][targetIdx];
+        if (res.sheetRow) targetRec.sheetRow = res.sheetRow;
+        if (res.pdfUrl) targetRec.pdfUrl = res.pdfUrl;
+        applySignatureFieldsToRecord(targetRec, returnedSig);
+        activeRecord = Object.assign({}, targetRec);
+        saveStorage();
+        renderTabsBar();
+        renderTable();
+      }
+
+      if (res.pdfUrl && embeddedDocFrame && activeMeta.preferredType === 'pdf') {
+        embeddedDocFrame.src = toEmbeddableUrl(res.pdfUrl);
+      }
+
+      renderPaperPreview();
+      setSyncBadge('Signed Doc Synced', 'ok');
+      releaseLock();
+      await notifyUser({
+        type: 'success',
+        title: 'Synced to Sheet & Doc',
+        controlNumber: enriched.controlNumber || '',
+        pdfUrl: res.pdfUrl || enriched.pdfUrl || '',
+        message: 'Edited contract details and tenant signature have been synced to the Master Sheet and document.'
+      });
+    } catch (err) {
+      releaseLock();
+      await notifyUser({
+        type: 'error',
+        title: 'Sync Failed',
+        message: 'Could not sync signed contract: ' + err.message
+      });
+    } finally {
+      releaseLock();
+    }
+  });
+
+  downloadCopyBtn?.addEventListener('click', () => {
+    renderPaperPreview();
+    const paperEl = document.getElementById('liveDocumentPaper');
+    const rawCtrl = String(fControlNo?.value || 'contract').trim();
+    const safeFilename = `${(rawCtrl || 'contract').replace(/[^a-zA-Z0-9_-]/g, '_')}_signed.html`;
+    const htmlParts = [
+      '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">',
+      `<title>Signed Contract - ${escapeHtml(rawCtrl || 'Document')}</title>`,
+      '<style>body{font-family:Arial,sans-serif;padding:32px;color:#0f172a;max-width:800px;margin:auto;}img{max-height:70px;}</style>',
+      `</head><body>${paperEl ? paperEl.innerHTML : ''}</body></html>`
+    ];
+    const blob = new Blob([htmlParts.join('')], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeFilename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  window.openContractViewer = openViewer;
+}
+
+window.openRecordInViewer = function(tabName, idx, preferredType = 'doc') {
+  initDocViewerController();
+  const rec = recordsByTab[tabName]?.[idx];
+  if (!rec || typeof window.openContractViewer !== 'function') return;
+  window.openContractViewer(rec, { tab: tabName, idx, preferredType });
+};
+
 function renderTable() {
   const thead = document.getElementById('ledgerTableHead');
   const tbody = document.getElementById('ledgerTableBody');
@@ -466,11 +1197,20 @@ function renderTable() {
 
     tbody.innerHTML = filtered.map(({ rec, idx }) => {
       const links = [];
-      if (rec.docUrl) links.push(`<a href="${escapeAttr(rec.docUrl)}" target="_blank" rel="noopener" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
-      if (rec.pdfUrl) links.push(`<a href="${escapeAttr(rec.pdfUrl)}" target="_blank" rel="noopener" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
-      if (rec.idFileUrl) links.push(`<a href="${escapeAttr(rec.idFileUrl)}" target="_blank" rel="noopener" class="text-teal-700 hover:underline font-semibold">ID</a>`);
+      if (rec.docUrl) {
+        links.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+      }
+      if (rec.pdfUrl) {
+        links.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+      }
+      if (rec.idFileUrl) {
+        links.push(`<a href="${escapeAttr(rec.idFileUrl)}" target="_blank" rel="noopener" class="text-teal-700 hover:underline font-semibold">ID</a>`);
+      }
 
       const dateSentVal = rec.dateSent || rec['Date Sent'] || '';
+      const signedBadge = rec.tenantSigned
+        ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
+        : '';
 
       return `
         <tr>
@@ -488,7 +1228,7 @@ function renderTable() {
           <td>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-100 text-teal-900 border border-teal-200">
               ${escapeHtml(rec.status || 'Reserved')}
-            </span>
+            </span>${signedBadge}
           </td>
           <td>${escapeHtml(dateSentVal || '—')}</td>
           <td class="space-x-1.5">${links.length ? links.join(' • ') : '<span class="text-slate-400">—</span>'}</td>
@@ -582,9 +1322,15 @@ function renderTable() {
         : 'bg-amber-100 text-amber-800 border-amber-200';
 
       const links = [];
-      if (rec.pdfUrl) links.push(`<a href="${escapeAttr(rec.pdfUrl)}" target="_blank" rel="noopener" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
-      if (rec.docUrl) links.push(`<a href="${escapeAttr(rec.docUrl)}" target="_blank" rel="noopener" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
-      if (rec.folderUrl) links.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
+      if (rec.pdfUrl) {
+        links.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+      }
+      if (rec.docUrl) {
+        links.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+      }
+      if (rec.folderUrl) {
+        links.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
+      }
 
       const occLabel = String(rec.subjectToOccupancy || 'NO').toUpperCase() === 'YES'
         ? `YES (${formatPeso(rec.occupancySupportFee)})`
@@ -593,6 +1339,10 @@ function renderTable() {
       const extRange = (rec.startExtendedContract || rec.endExtendedContract)
         ? `${escapeHtml(rec.startExtendedContract || '—')} to ${escapeHtml(rec.endExtendedContract || '—')}`
         : '—';
+
+      const signedBadge = rec.tenantSigned
+        ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
+        : '';
 
       return `
         <tr>
@@ -611,7 +1361,7 @@ function renderTable() {
           <td>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badgeClass}">
               ${escapeHtml(rec.status || 'Pending')}
-            </span>
+            </span>${signedBadge}
           </td>
           <td class="space-x-1.5">${links.length ? links.join(' • ') : '<span class="text-slate-400">—</span>'}</td>
           <td>
@@ -704,9 +1454,19 @@ function renderTable() {
       : 'bg-amber-100 text-amber-800 border-amber-200';
 
     const fileLinks = [];
-    if (rec.pdfUrl) fileLinks.push(`<a href="${escapeAttr(rec.pdfUrl)}" target="_blank" rel="noopener" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
-    if (rec.docUrl) fileLinks.push(`<a href="${escapeAttr(rec.docUrl)}" target="_blank" rel="noopener" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
-    if (rec.folderUrl) fileLinks.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
+    if (rec.pdfUrl) {
+      fileLinks.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+    }
+    if (rec.docUrl) {
+      fileLinks.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+    }
+    if (rec.folderUrl) {
+      fileLinks.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
+    }
+
+    const signedBadge = rec.tenantSigned
+      ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
+      : '';
 
     return `
       <tr>
@@ -725,7 +1485,7 @@ function renderTable() {
         <td>
           <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badgeClass}">
             ${escapeHtml(rec.status || 'Pending')}
-          </span>
+          </span>${signedBadge}
         </td>
         <td>${escapeHtml(rec.dateSent || '—')}</td>
         <td class="space-x-2">${fileLinks.length ? fileLinks.join(' • ') : '<span class="text-slate-400">—</span>'}</td>
@@ -894,7 +1654,6 @@ function applyPreviousContractToForm(prev, { overwriteExisting = false } = {}) {
     }
   }
 
-  // Always reset document/row metadata so saving/generating creates a new succeeding contract
   document.getElementById('editingRowIndex').value = '';
   document.getElementById('sheetRow').value = '';
   document.getElementById('controlNumber').value = '';
@@ -967,7 +1726,6 @@ function applyPreviousContractToRenewalForm(prev, { overwriteExisting = false } 
   const repVal = prev.representative || prev.propertyRep || prev.authorizedRepresentative || '';
   if (repVal) setField('renRepresentative', repVal);
 
-  // Reset row/doc metadata so saving creates a fresh renewal record
   document.getElementById('renEditingRowIndex').value = '';
   document.getElementById('renSheetRow').value = '';
   document.getElementById('renControlNumber').value = '';
@@ -1148,13 +1906,17 @@ function closeRenewalModal() {
 }
 
 function collectRenewalFormRecord() {
+  const editIdxStr = document.getElementById('renEditingRowIndex').value;
+  const existingRec = (editIdxStr !== '' && recordsByTab[RENEWAL_TAB]?.[Number(editIdxStr)]) || {};
   const prop = normalizePropertyName(document.getElementById('renProperty').value);
   const existingCtrl = document.getElementById('renControlNumber').value.trim();
   const repVal = document.getElementById('renRepresentative').value.trim();
   const isSubjectOcc = document.getElementById('renSubjectToOccupancy').value === 'YES';
   const resolvedAddress = resolvePropertyAddress(prop, document.getElementById('renPropertyAddress').value);
+  const existingSig = getTenantSignatureValue(existingRec);
 
   return enrichRecordForTemplate({
+    ...existingRec,
     id: existingCtrl || ('REN-' + Date.now()),
     controlNumber: existingCtrl,
     sheetRow: document.getElementById('renSheetRow').value || '',
@@ -1178,7 +1940,9 @@ function collectRenewalFormRecord() {
     dateSent: document.getElementById('renDateSent').value || '',
     docUrl: document.getElementById('renDocUrl').value.trim(),
     pdfUrl: document.getElementById('renPdfUrl').value.trim(),
-    folderUrl: document.getElementById('renFolderUrl').value.trim()
+    folderUrl: document.getElementById('renFolderUrl').value.trim(),
+    tenantSignature: existingSig,
+    'TENANT SIGNATURE': existingSig
   }, prop);
 }
 
@@ -1210,6 +1974,8 @@ window.generateRenewalDoc = async function(idx) {
     row.pdfUrl = res.pdfUrl || row.pdfUrl;
     row.folderUrl = res.folderUrl || row.folderUrl;
     if (res.sheetRow) row.sheetRow = res.sheetRow;
+    const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
+    if (returnedSig !== undefined) applySignatureFieldsToRecord(row, returnedSig);
     row.status = 'Generated';
 
     saveStorage();
@@ -1618,13 +2384,17 @@ function closeReservationModal() {
 function collectReservationRecord() {
   recalcReservationTotals();
   updateDaysBeforeMoveIn();
+  const editIdxStr = document.getElementById('resEditingRowIndex').value;
+  const existingRec = (editIdxStr !== '' && recordsByTab[RESERVATION_TAB]?.[Number(editIdxStr)]) || {};
   const existingCtrl = document.getElementById('resControlNumber').value.trim();
   const addons = collectAddonRows();
   const addonsSummary = addons.map(a => `${a.item || 'Item'}: ₱${Number(a.amount || 0).toLocaleString()}`).join(' | ');
   const dateSentVal = document.getElementById('resDateSent')?.value || '';
   const prop = normalizePropertyName(document.getElementById('resProperty').value);
+  const existingSig = getTenantSignatureValue(existingRec);
 
   return enrichRecordForTemplate({
+    ...existingRec,
     id: existingCtrl || ('RES-' + Date.now()),
     controlNumber: existingCtrl || ('RES-' + Date.now()),
     sheetRow: document.getElementById('resSheetRow').value || '',
@@ -1673,7 +2443,9 @@ function collectReservationRecord() {
     authorizedRepresentative: document.getElementById('resAuthorizedRepresentative').value.trim(),
     status: document.getElementById('resStatus').value || 'Reserved',
     dateSent: dateSentVal,
-    'Date Sent': dateSentVal
+    'Date Sent': dateSentVal,
+    tenantSignature: existingSig,
+    'TENANT SIGNATURE': existingSig
   }, prop);
 }
 
@@ -1737,6 +2509,8 @@ window.generateReservationDoc = async function(idx) {
     row.pdfUrl = res.pdfUrl || row.pdfUrl;
     if (res.idUrl) row.idFileUrl = res.idUrl;
     if (res.sheetRow) row.sheetRow = res.sheetRow;
+    const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
+    if (returnedSig !== undefined) applySignatureFieldsToRecord(row, returnedSig);
     row.status = row.status === 'Reserved' ? 'Confirmed' : (row.status || 'Confirmed');
 
     saveStorage();
@@ -1978,11 +2752,15 @@ function collectFormRecord() {
     checklist[item.key + 'Com'] = document.getElementById(`chk_${item.key}Com`)?.value || '';
   });
 
+  const editIdxStr = document.getElementById('editingRowIndex').value;
+  const existingRec = (editIdxStr !== '' && recordsByTab[activeTab]?.[Number(editIdxStr)]) || {};
   const fullName = document.getElementById('fullName').value.trim();
   const prop = normalizePropertyName(document.getElementById('property').value);
   const existingCtrl = document.getElementById('controlNumber').value.trim();
+  const existingSig = getTenantSignatureValue(existingRec);
 
   return enrichRecordForTemplate({
+    ...existingRec,
     id: existingCtrl || ('CTRL-' + Date.now()),
     sheetRow: document.getElementById('sheetRow').value || '',
     controlNumber: existingCtrl,
@@ -2046,6 +2824,8 @@ function collectFormRecord() {
     pdfUrl: document.getElementById('pdfUrl').value || '',
     docUrl: document.getElementById('docUrl').value || '',
     folderUrl: document.getElementById('folderUrl').value || '',
+    tenantSignature: existingSig,
+    'TENANT SIGNATURE': existingSig,
     checklist
   }, prop);
 }
@@ -2100,10 +2880,13 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
       })
     };
     const res = await callBackend(payload);
-    if (res.sheetRow) {
-      recordsByTab[targetTab][savedIndex].sheetRow = res.sheetRow;
-      saveStorage();
-    }
+    const savedRec = recordsByTab[targetTab][savedIndex];
+    if (res.sheetRow) savedRec.sheetRow = res.sheetRow;
+    if (res.pdfUrl) savedRec.pdfUrl = res.pdfUrl;
+    const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
+    if (returnedSig !== undefined) applySignatureFieldsToRecord(savedRec, returnedSig);
+    saveStorage();
+    renderTable();
     setSyncBadge('Saved to Sheet', 'ok');
   } catch (err) {
     console.warn('Sheet save error:', err);
@@ -2157,6 +2940,8 @@ async function generateContractForIndex(idx, idAttachment = null) {
     row.pdfUrl = res.pdfUrl || row.pdfUrl;
     row.folderUrl = res.folderUrl || row.folderUrl;
     if (res.sheetRow) row.sheetRow = res.sheetRow;
+    const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
+    if (returnedSig !== undefined) applySignatureFieldsToRecord(row, returnedSig);
 
     saveStorage();
     renderTabsBar();
@@ -2420,7 +3205,8 @@ function exportCurrentTabCsv() {
     });
     return;
   }
-  const headers = Object.keys(rows[0]).filter(k => k !== 'checklist' && k !== 'addons' && k !== 'Date Sent');
+  const excludedKeys = new Set(['checklist', 'addons', 'Date Sent', 'tenantSignatureDataUrl', 'tenantTypedSignature', 'tenantSigned']);
+  const headers = Object.keys(rows[0]).filter(k => !excludedKeys.has(k));
   const csvLines = [
     headers.join(','),
     ...rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
@@ -2790,6 +3576,7 @@ function bindEvents() {
 
 document.addEventListener('DOMContentLoaded', () => {
   releaseLock();
+  initDocViewerController();
   loadStorage();
   renderChecklistInputs();
   renderAddonRowsFromList([]);
