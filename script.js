@@ -1,4 +1,4 @@
-const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbx-J-qYjWnzNakTMCTnjmD-wE_fD_pi7GPRgkGWcKRmh7ZEVurgDtm8dOoQzUrfZdpZNg/exec';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyHdQOePrVjck0LFFLpD2W0aDIbRAYSiciKtZ49412aj0hVGZ6R4drSIXgEoGSBf1e6Sg/exec';
 const ROOT_FOLDER_ID = '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI';
 const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
@@ -105,8 +105,31 @@ function applySignatureFieldsToRecord(rec, rawSignatureVal) {
   rec['TENANT SIGNATURE'] = sig;
   rec.tenantSignatureDataUrl = isImage ? sig : '';
   rec.tenantTypedSignature = (!isImage && sig) ? sig : '';
-  rec.tenantSigned = Boolean(sig);
+  rec.tenantSigned = Boolean(sig) || String(rec.status || '').trim().toLowerCase() === 'signed';
   return rec;
+}
+
+function applyUploadedContractUrls(rec, res, fileName = '') {
+  if (!rec || !res) return;
+  const uploadedUrl = res.fileUrl || res.signedContractUrl || res.pdfUrl || res.docUrl || '';
+  const lowerName = String(res.fileName || fileName || '').toLowerCase();
+  const isDocFile = /\.(doc|docx|gdoc)$/i.test(lowerName) || /docs\.google\.com\/document/i.test(uploadedUrl);
+
+  if (uploadedUrl) {
+    rec.signedContractUrl = uploadedUrl;
+  }
+
+  if (isDocFile) {
+    rec.docUrl = res.docUrl || uploadedUrl || rec.docUrl;
+    rec.pdfUrl = res.pdfUrl || uploadedUrl || rec.pdfUrl;
+  } else {
+    rec.pdfUrl = res.pdfUrl || uploadedUrl || rec.pdfUrl;
+    rec.docUrl = res.docUrl || uploadedUrl || rec.docUrl;
+  }
+
+  if (res.folderUrl) {
+    rec.folderUrl = res.folderUrl;
+  }
 }
 
 function enrichRecordForTemplate(record, fallbackProperty = '') {
@@ -153,6 +176,11 @@ function enrichRecordForTemplate(record, fallbackProperty = '') {
     r.totalAmount = computedToSettle;
   }
 
+  if (r.signedContractUrl) {
+    if (!r.pdfUrl) r.pdfUrl = r.signedContractUrl;
+    if (!r.docUrl) r.docUrl = r.signedContractUrl;
+  }
+
   applySignatureFieldsToRecord(r, getTenantSignatureValue(r));
 
   return r;
@@ -181,6 +209,7 @@ let confirmResolver = null;
 let isBusy = false;
 let activeActionKey = null;
 let eventsBound = false;
+let pendingSignedUploadTarget = null;
 
 function acquireLock(key) {
   if (isBusy || activeActionKey) return false;
@@ -442,6 +471,136 @@ function escapeAttr(str) {
 }
 
 // ============================================================
+// UPLOAD SIGNED CONTRACT RETURNED BY TENANT (TO TENANT FOLDER)
+// ============================================================
+function readFileObjectAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No file selected.'));
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      resolve({
+        fileName: file.name,
+        mimeType: file.type || 'application/pdf',
+        base64
+      });
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function ensureSignedContractFileInput() {
+  let input = document.getElementById('signedContractFileInput');
+  if (!input) {
+    input = document.createElement('input');
+    input.type = 'file';
+    input.id = 'signedContractFileInput';
+    input.accept = '.pdf,image/*,.doc,.docx';
+    input.className = 'hidden';
+    document.body.appendChild(input);
+  }
+  return input;
+}
+
+window.promptUploadSignedContract = async function(tabName, idx, onUploadedCallback = null) {
+  if (isBusy) return;
+  const targetTab = tabName || activeTab;
+  const rows = recordsByTab[targetTab] || [];
+  if (!rows.length || idx < 0 || idx >= rows.length) {
+    await notifyUser({
+      type: 'warning',
+      title: 'No Record Selected',
+      message: `No record available in ${targetTab} to attach a signed contract.`
+    });
+    return;
+  }
+
+  pendingSignedUploadTarget = { tab: targetTab, idx, onUploadedCallback };
+  const input = ensureSignedContractFileInput();
+  input.value = '';
+  input.click();
+};
+
+async function processSelectedSignedContractFile(file) {
+  if (!file || !pendingSignedUploadTarget) return;
+  const { tab, idx, onUploadedCallback } = pendingSignedUploadTarget;
+  pendingSignedUploadTarget = null;
+
+  const row = recordsByTab[tab]?.[idx];
+  if (!row) return;
+
+  if (!acquireLock(`UPLOAD-SIGNED-${tab}-${idx}`)) return;
+  setLoading(true, `Uploading signed contract to ${row.fullName}'s folder...`);
+
+  try {
+    const signedContract = await readFileObjectAsBase64(file);
+    const resolvedProperty = (tab === RESERVATION_TAB || tab === RENEWAL_TAB)
+      ? normalizePropertyName(row.property)
+      : tab;
+
+    const enriched = enrichRecordForTemplate(
+      Object.assign({}, row, {
+        tab,
+        property: resolvedProperty || row.property,
+        folderUrl: row.folderUrl || '',
+        targetFolderUrl: row.folderUrl || ''
+      }),
+      PROPERTY_TABS.includes(tab) ? tab : row.property
+    );
+
+    const res = await callBackend({
+      action: 'uploadSignedContract',
+      tab,
+      property: enriched.property,
+      unitNo: enriched.unitNo || enriched.unitNumberType || '',
+      rootFolderId: ROOT_FOLDER_ID,
+      folderUrl: row.folderUrl || '',
+      targetFolderUrl: row.folderUrl || '',
+      saveInTenantFolder: true,
+      replaceExistingLinks: true,
+      record: enriched,
+      signedContract,
+      status: 'Signed'
+    });
+
+    applyUploadedContractUrls(row, res, file.name);
+    if (res.sheetRow) row.sheetRow = res.sheetRow;
+    row.status = res.status || 'Signed';
+    row.tenantSigned = true;
+
+    saveStorage();
+    renderTabsBar();
+    renderTable();
+    setSyncBadge('Signed Contract Uploaded', 'ok');
+
+    if (typeof onUploadedCallback === 'function') {
+      onUploadedCallback(row, res);
+    }
+
+    releaseLock();
+    await notifyUser({
+      type: 'success',
+      title: 'Signed Contract Uploaded',
+      controlNumber: row.controlNumber || '',
+      docUrl: row.docUrl || '',
+      pdfUrl: row.pdfUrl || '',
+      message: `Uploaded "${res.fileName || file.name}" into ${row.fullName}'s Drive folder. Clicking PDF or Doc will now open this uploaded file.`
+    });
+  } catch (err) {
+    releaseLock();
+    await notifyUser({
+      type: 'error',
+      title: 'Upload Failed',
+      message: 'Could not upload signed contract: ' + err.message
+    });
+  } finally {
+    releaseLock();
+  }
+}
+
+// ============================================================
 // IN-APP DOCUMENT VIEWER & TENANT SIGNATURE EDITOR
 // ============================================================
 function ensureDocViewerModal() {
@@ -457,7 +616,7 @@ function ensureDocViewerModal() {
               <h2 id="docViewerTitle" class="text-base font-bold">Document Viewer &amp; Tenant Signature Editor</h2>
               <span id="docViewerControlBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-mono"></span>
             </div>
-            <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, and save or export.</p>
+            <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, or upload a tenant-signed copy.</p>
           </div>
           <button type="button" id="closeDocViewerBtn" class="text-white/80 hover:text-white text-xl font-bold px-2">&times;</button>
         </div>
@@ -600,11 +759,15 @@ function ensureDocViewerModal() {
             <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
               <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Save &amp; Export Options</h3>
               <p class="text-[11px] text-slate-500 leading-relaxed">
-                Updates the row details and tenant signature in the ledger, syncs with the Master Sheet &amp; Google Doc, or downloads a signed copy.
+                Updates the row details and tenant signature in the ledger, uploads a tenant-signed contract file into the tenant's folder, syncs with the Master Sheet &amp; Google Doc, or downloads a copy.
               </p>
 
               <button type="button" id="saveSignedDocToLedgerBtn" class="w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
                 Save Edits &amp; Signature to Row
+              </button>
+
+              <button type="button" id="uploadSignedContractViewerBtn" class="w-full py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition flex items-center justify-center gap-2">
+                <span>Upload Signed Contract (PDF / Image)</span>
               </button>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -673,6 +836,7 @@ function initDocViewerController() {
   const ctx = canvas ? canvas.getContext('2d') : null;
 
   const saveToRowBtn = document.getElementById('saveSignedDocToLedgerBtn');
+  const uploadSignedViewerBtn = document.getElementById('uploadSignedContractViewerBtn');
   const syncBackendBtn = document.getElementById('syncSignedDocBackendBtn');
   const downloadCopyBtn = document.getElementById('downloadSignedHtmlBtn');
 
@@ -691,6 +855,10 @@ function initDocViewerController() {
     }
     if (/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.test(url)) {
       return url.replace(/\/(view|edit).*$/, '/preview');
+    }
+    const openIdMatch = url.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
+    if (openIdMatch && openIdMatch[1]) {
+      return `https://drive.google.com/file/d/${openIdMatch[1]}/preview`;
     }
     return url;
   }
@@ -906,14 +1074,18 @@ function initDocViewerController() {
     if (fAgreementText) fAgreementText.value = data.agreementText || '';
 
     const rawUrl = activeMeta.preferredType === 'pdf'
-      ? (data.pdfUrl || data.docUrl || '')
-      : (data.docUrl || data.pdfUrl || '');
+      ? (data.pdfUrl || data.signedContractUrl || data.docUrl || '')
+      : (data.docUrl || data.signedContractUrl || data.pdfUrl || '');
 
     if (rawUrl && embeddedDocFrame) {
       embeddedDocFrame.src = toEmbeddableUrl(rawUrl);
       toggleEmbedFrameBtn?.classList.remove('hidden');
       embeddedDocFrameWrap?.classList.remove('hidden');
-      if (subtitleEl) subtitleEl.textContent = 'Opened inside in-app document viewer & tenant signature editor.';
+      if (subtitleEl) {
+        subtitleEl.textContent = data.signedContractUrl
+          ? 'Viewing tenant-uploaded contract stored in the tenant Drive folder.'
+          : 'Opened inside in-app document viewer & tenant signature editor.';
+      }
     } else {
       embeddedDocFrame?.removeAttribute('src');
       toggleEmbedFrameBtn?.classList.add('hidden');
@@ -1027,6 +1199,26 @@ function initDocViewerController() {
     });
   });
 
+  uploadSignedViewerBtn?.addEventListener('click', () => {
+    const targetTab = activeMeta.tab || activeTab;
+    const targetIdx = activeMeta.idx;
+    window.promptUploadSignedContract(targetTab, targetIdx, (updatedRow, res) => {
+      activeRecord = Object.assign({}, updatedRow);
+      const nextPreviewUrl = activeMeta.preferredType === 'pdf'
+        ? (updatedRow.pdfUrl || updatedRow.signedContractUrl || updatedRow.docUrl)
+        : (updatedRow.docUrl || updatedRow.signedContractUrl || updatedRow.pdfUrl);
+      if (nextPreviewUrl && embeddedDocFrame) {
+        embeddedDocFrame.src = toEmbeddableUrl(nextPreviewUrl);
+        toggleEmbedFrameBtn?.classList.remove('hidden');
+        embeddedDocFrameWrap?.classList.remove('hidden');
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = 'Viewing tenant-uploaded contract stored in the tenant Drive folder.';
+      }
+      renderPaperPreview();
+    });
+  });
+
   syncBackendBtn?.addEventListener('click', async () => {
     if (!acquireLock('SYNC-SIGNED-DOC')) return;
     const updated = buildUpdatedViewerRecord();
@@ -1071,6 +1263,8 @@ function initDocViewerController() {
         const targetRec = recordsByTab[targetTab][targetIdx];
         if (res.sheetRow) targetRec.sheetRow = res.sheetRow;
         if (res.pdfUrl) targetRec.pdfUrl = res.pdfUrl;
+        if (res.docUrl) targetRec.docUrl = res.docUrl;
+        if (res.folderUrl) targetRec.folderUrl = res.folderUrl;
         applySignatureFieldsToRecord(targetRec, returnedSig);
         activeRecord = Object.assign({}, targetRec);
         saveStorage();
@@ -1196,19 +1390,25 @@ function renderTable() {
     }
 
     tbody.innerHTML = filtered.map(({ rec, idx }) => {
+      const effectiveDocUrl = rec.docUrl || rec.signedContractUrl || rec.pdfUrl;
+      const effectivePdfUrl = rec.pdfUrl || rec.signedContractUrl || rec.docUrl;
       const links = [];
-      if (rec.docUrl) {
-        links.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+      if (effectiveDocUrl) {
+        links.push(`<a href="${escapeAttr(effectiveDocUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
       }
-      if (rec.pdfUrl) {
-        links.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+      if (effectivePdfUrl) {
+        links.push(`<a href="${escapeAttr(effectivePdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RESERVATION_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
       }
       if (rec.idFileUrl) {
         links.push(`<a href="${escapeAttr(rec.idFileUrl)}" target="_blank" rel="noopener" class="text-teal-700 hover:underline font-semibold">ID</a>`);
       }
+      if (rec.folderUrl) {
+        links.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
+      }
 
       const dateSentVal = rec.dateSent || rec['Date Sent'] || '';
-      const signedBadge = rec.tenantSigned
+      const isSigned = rec.tenantSigned || String(rec.status || '').toLowerCase() === 'signed';
+      const signedBadge = (isSigned && String(rec.status || '').toLowerCase() !== 'signed')
         ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
         : '';
 
@@ -1242,6 +1442,9 @@ function renderTable() {
               </button>
               <button type="button" onclick="emailReservationContract(${idx})" class="px-2 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px]">
                 Email
+              </button>
+              <button type="button" onclick="promptUploadSignedContract('${escapeAttr(RESERVATION_TAB)}', ${idx})" class="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px]" title="Upload tenant-signed contract">
+                Upload
               </button>
               <button type="button" onclick="convertReservationToContract(${idx})" class="px-2 py-1 rounded bg-[#217346] hover:bg-[#195a36] text-white font-bold text-[11px]">
                 To Lease
@@ -1313,7 +1516,7 @@ function renderTable() {
 
     tbody.innerHTML = filtered.map(({ rec, idx }) => {
       const statusLower = String(rec.status || 'Pending').toLowerCase();
-      const badgeClass = statusLower === 'sent'
+      const badgeClass = statusLower === 'sent' || statusLower === 'signed'
         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
         : statusLower.includes('transferred')
         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
@@ -1321,12 +1524,14 @@ function renderTable() {
         ? 'bg-blue-100 text-blue-800 border-blue-200'
         : 'bg-amber-100 text-amber-800 border-amber-200';
 
+      const effectivePdfUrl = rec.pdfUrl || rec.signedContractUrl || rec.docUrl;
+      const effectiveDocUrl = rec.docUrl || rec.signedContractUrl || rec.pdfUrl;
       const links = [];
-      if (rec.pdfUrl) {
-        links.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+      if (effectivePdfUrl) {
+        links.push(`<a href="${escapeAttr(effectivePdfUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
       }
-      if (rec.docUrl) {
-        links.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+      if (effectiveDocUrl) {
+        links.push(`<a href="${escapeAttr(effectiveDocUrl)}" onclick="openRecordInViewer('${escapeAttr(RENEWAL_TAB)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
       }
       if (rec.folderUrl) {
         links.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
@@ -1340,7 +1545,7 @@ function renderTable() {
         ? `${escapeHtml(rec.startExtendedContract || '—')} to ${escapeHtml(rec.endExtendedContract || '—')}`
         : '—';
 
-      const signedBadge = rec.tenantSigned
+      const signedBadge = (rec.tenantSigned && statusLower !== 'signed')
         ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
         : '';
 
@@ -1374,6 +1579,9 @@ function renderTable() {
               </button>
               <button type="button" onclick="emailRenewalContract(${idx})" class="px-2 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px]">
                 Email
+              </button>
+              <button type="button" onclick="promptUploadSignedContract('${escapeAttr(RENEWAL_TAB)}', ${idx})" class="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px]" title="Upload tenant-signed renewal letter">
+                Upload
               </button>
               <button type="button" onclick="transferRenewalToLease(${idx})" class="px-2 py-1 rounded bg-[#217346] hover:bg-[#195a36] text-white font-bold text-[11px]" title="Transfer renewal entry to property lease sheet">
                 To Lease
@@ -1447,24 +1655,26 @@ function renderTable() {
 
   tbody.innerHTML = filtered.map(({ rec, idx }) => {
     const statusLower = String(rec.status || 'Pending').toLowerCase();
-    const badgeClass = statusLower === 'sent'
+    const badgeClass = statusLower === 'sent' || statusLower === 'signed'
       ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
       : statusLower === 'generated'
       ? 'bg-blue-100 text-blue-800 border-blue-200'
       : 'bg-amber-100 text-amber-800 border-amber-200';
 
+    const effectivePdfUrl = rec.pdfUrl || rec.signedContractUrl || rec.docUrl;
+    const effectiveDocUrl = rec.docUrl || rec.signedContractUrl || rec.pdfUrl;
     const fileLinks = [];
-    if (rec.pdfUrl) {
-      fileLinks.push(`<a href="${escapeAttr(rec.pdfUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
+    if (effectivePdfUrl) {
+      fileLinks.push(`<a href="${escapeAttr(effectivePdfUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'pdf'); return false;" class="text-rose-600 hover:underline font-semibold">PDF</a>`);
     }
-    if (rec.docUrl) {
-      fileLinks.push(`<a href="${escapeAttr(rec.docUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
+    if (effectiveDocUrl) {
+      fileLinks.push(`<a href="${escapeAttr(effectiveDocUrl)}" onclick="openRecordInViewer('${escapeAttr(activeTab)}', ${idx}, 'doc'); return false;" class="text-blue-600 hover:underline font-semibold">Doc</a>`);
     }
     if (rec.folderUrl) {
       fileLinks.push(`<a href="${escapeAttr(rec.folderUrl)}" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-semibold">Folder</a>`);
     }
 
-    const signedBadge = rec.tenantSigned
+    const signedBadge = (rec.tenantSigned && statusLower !== 'signed')
       ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
       : '';
 
@@ -1499,6 +1709,9 @@ function renderTable() {
             </button>
             <button type="button" onclick="emailRowContract(${idx})" class="px-2 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px]" title="Email contract PDF">
               Email
+            </button>
+            <button type="button" onclick="promptUploadSignedContract('${escapeAttr(activeTab)}', ${idx})" class="px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px]" title="Upload tenant-signed contract">
+              Upload
             </button>
             <button type="button" onclick="openEditContractModal(${idx})" class="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]">
               Edit
@@ -1659,7 +1872,7 @@ function applyPreviousContractToForm(prev, { overwriteExisting = false } = {}) {
   document.getElementById('controlNumber').value = '';
   document.getElementById('docUrl').value = '';
   document.getElementById('pdfUrl').value = '';
-  document.getElementById('folderUrl').value = '';
+  document.getElementById('folderUrl').value = prev.folderUrl || '';
   document.getElementById('dateSent').value = '';
   document.getElementById('status').value = 'Pending';
 
@@ -1731,7 +1944,7 @@ function applyPreviousContractToRenewalForm(prev, { overwriteExisting = false } 
   document.getElementById('renControlNumber').value = '';
   document.getElementById('renDocUrl').value = '';
   document.getElementById('renPdfUrl').value = '';
-  document.getElementById('renFolderUrl').value = '';
+  document.getElementById('renFolderUrl').value = prev.folderUrl || '';
   document.getElementById('renDateSent').value = '';
   document.getElementById('renStatus').value = 'Pending';
 
@@ -2347,11 +2560,17 @@ window.openEditReservationModal = function(idx) {
   document.getElementById('resSubjectToOccupancy').value = rec.subjectToOccupancy || 'NO';
   document.getElementById('resOccupancySupportFee').value = rec.occupancySupportFee ?? 0;
   document.getElementById('resOneMonthAdvanceAmount').value = rec.oneMonthAdvanceAmount ?? 0;
-  document.getElementById('resAdvanceNonRefundableOn').value = rec.advanceNonRefundableOn || '';
+  if (document.getElementById('resAdvanceNonRefundableOn')) {
+    document.getElementById('resAdvanceNonRefundableOn').value = rec.advanceNonRefundableOn || '';
+  }
   document.getElementById('resFirstSecDepositAmount').value = rec.firstSecDepositAmount ?? 0;
-  document.getElementById('resFirstSecNonRefundableOn').value = rec.firstSecNonRefundableOn || '';
+  if (document.getElementById('resFirstSecNonRefundableOn')) {
+    document.getElementById('resFirstSecNonRefundableOn').value = rec.firstSecNonRefundableOn || '';
+  }
   document.getElementById('resSecondSecDepositAmount').value = rec.secondSecDepositAmount ?? 0;
-  document.getElementById('resSecondDepositNonRefundableOn').value = rec.secondDepositNonRefundableOn || '';
+  if (document.getElementById('resSecondDepositNonRefundableOn')) {
+    document.getElementById('resSecondDepositNonRefundableOn').value = rec.secondDepositNonRefundableOn || '';
+  }
 
   const restoredAddons = (Array.isArray(rec.addons) && rec.addons.length > 0)
     ? rec.addons
@@ -2425,11 +2644,11 @@ function collectReservationRecord() {
     subjectToOccupancy: document.getElementById('resSubjectToOccupancy').value,
     occupancySupportFee: Number(document.getElementById('resOccupancySupportFee').value) || 0,
     oneMonthAdvanceAmount: Number(document.getElementById('resOneMonthAdvanceAmount').value) || 0,
-    advanceNonRefundableOn: document.getElementById('resAdvanceNonRefundableOn').value,
+    advanceNonRefundableOn: document.getElementById('resAdvanceNonRefundableOn')?.value || '',
     firstSecDepositAmount: Number(document.getElementById('resFirstSecDepositAmount').value) || 0,
-    firstSecNonRefundableOn: document.getElementById('resFirstSecNonRefundableOn').value,
+    firstSecNonRefundableOn: document.getElementById('resFirstSecNonRefundableOn')?.value || '',
     secondSecDepositAmount: Number(document.getElementById('resSecondSecDepositAmount').value) || 0,
-    secondDepositNonRefundableOn: document.getElementById('resSecondDepositNonRefundableOn').value,
+    secondDepositNonRefundableOn: document.getElementById('resSecondDepositNonRefundableOn')?.value || '',
     addons,
     addonsItemsSummary: addonsSummary,
     addonsTotalAmount: Number(document.getElementById('resAddonsTotalAmount').value) || 0,
@@ -2507,6 +2726,7 @@ window.generateReservationDoc = async function(idx) {
     row.id = row.controlNumber || row.id;
     row.docUrl = res.docUrl || row.docUrl;
     row.pdfUrl = res.pdfUrl || row.pdfUrl;
+    if (res.folderUrl) row.folderUrl = res.folderUrl;
     if (res.idUrl) row.idFileUrl = res.idUrl;
     if (res.sheetRow) row.sheetRow = res.sheetRow;
     const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
@@ -2883,6 +3103,8 @@ async function saveRecordToTab(targetTab, record, editIdxStr = '') {
     const savedRec = recordsByTab[targetTab][savedIndex];
     if (res.sheetRow) savedRec.sheetRow = res.sheetRow;
     if (res.pdfUrl) savedRec.pdfUrl = res.pdfUrl;
+    if (res.docUrl) savedRec.docUrl = res.docUrl;
+    if (res.folderUrl) savedRec.folderUrl = res.folderUrl;
     const returnedSig = res.tenantSignature ?? res['TENANT SIGNATURE'];
     if (returnedSig !== undefined) applySignatureFieldsToRecord(savedRec, returnedSig);
     saveStorage();
@@ -3272,6 +3494,20 @@ async function clearCurrentPropertyTab() {
 function bindEvents() {
   if (eventsBound) return;
   eventsBound = true;
+
+  const signedFileInput = ensureSignedContractFileInput();
+  signedFileInput.addEventListener('change', async (e) => {
+    const file = e.target?.files?.[0];
+    if (file) {
+      await processSelectedSignedContractFile(file);
+    }
+    e.target.value = '';
+  });
+
+  document.getElementById('uploadSignedContractRibbonBtn')?.addEventListener('click', () => {
+    const rows = recordsByTab[activeTab] || [];
+    window.promptUploadSignedContract(activeTab, rows.length - 1);
+  });
 
   document.getElementById('ribbonTabHome').addEventListener('click', () => {
     document.getElementById('ribbonTabHome').classList.add('ribbon-btn-active');

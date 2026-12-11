@@ -155,6 +155,9 @@
         <button type="button" id="quickGenerateSelectedBtn" class="px-3 py-1.5 rounded bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition">
           Generate Selected Row
         </button>
+        <button type="button" id="uploadSignedContractRibbonBtn" class="px-3 py-1.5 rounded bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 transition">
+          Upload Signed Copy
+        </button>
       </div>
 
       <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg cursor-pointer select-none">
@@ -181,6 +184,9 @@
       </button>
     </div>
   </div>
+
+  <!-- Shared Hidden File Input for Signed Contract Upload -->
+  <input type="file" id="signedContractFileInput" accept=".pdf,image/*,.doc,.docx" class="hidden" />
 
   <!-- Tabs + Search -->
   <div class="bg-slate-50 border-b border-slate-200 px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -350,6 +356,7 @@
               <select id="renStatus" class="field-input">
                 <option value="Pending">Pending</option>
                 <option value="Generated">Generated</option>
+                <option value="Signed">Signed</option>
                 <option value="Sent">Sent</option>
               </select>
             </div>
@@ -618,6 +625,7 @@
               <select id="resStatus" class="field-input">
                 <option value="Reserved">Reserved</option>
                 <option value="Confirmed">Confirmed</option>
+                <option value="Signed">Signed</option>
                 <option value="Sent">Sent</option>
                 <option value="Converted to Contract">Converted to Contract</option>
                 <option value="Cancelled">Cancelled</option>
@@ -997,6 +1005,7 @@
             <select id="status" class="border border-slate-300 rounded px-2 py-1 text-xs bg-white">
               <option value="Pending">Pending</option>
               <option value="Generated">Generated</option>
+              <option value="Signed">Signed</option>
               <option value="Sent">Sent</option>
             </select>
             <span class="ml-2">Date Sent:</span>
@@ -1086,7 +1095,7 @@
             <h2 id="docViewerTitle" class="text-base font-bold">Document Viewer &amp; Tenant Signature Editor</h2>
             <span id="docViewerControlBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[11px] font-mono"></span>
           </div>
-          <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, and save or export.</p>
+          <p id="docViewerSubtitle" class="text-xs text-slate-300 mt-0.5">Preview &amp; edit contract details in-app, capture tenant signature, or upload a tenant-signed copy.</p>
         </div>
         <button type="button" id="closeDocViewerBtn" class="text-white/80 hover:text-white text-xl font-bold px-2">&times;</button>
       </div>
@@ -1251,11 +1260,15 @@
           <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-3">
             <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800">Save &amp; Export Options</h3>
             <p class="text-[11px] text-slate-500 leading-relaxed">
-              Updates the row details and signature in the ledger, dispatches the signed payload for backend sync, or downloads a signed copy.
+              Updates the row details and signature in the ledger, uploads a tenant-signed contract file, dispatches the signed payload, or downloads a copy.
             </p>
 
             <button type="button" id="saveSignedDocToLedgerBtn" class="w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
               Save Edits &amp; Signature to Row
+            </button>
+
+            <button type="button" id="uploadSignedContractViewerBtn" class="w-full py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition flex items-center justify-center gap-2">
+              <span>Upload Signed Contract (PDF / Image)</span>
             </button>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
