@@ -1,4 +1,4 @@
-const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbyHdQOePrVjck0LFFLpD2W0aDIbRAYSiciKtZ49412aj0hVGZ6R4drSIXgEoGSBf1e6Sg/exec';
+const WEB_APP_URL = 'https://script.google.com/macros/s/AKfycby6DL459ItFG0vscEhlAFySddR6tSlykmJYCmOSSaJG5-kYuL8BqWjBROrPg6McZDYD2A/exec';
 const ROOT_FOLDER_ID = '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI';
 const RESERVATION_TEMPLATE_ID = '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM';
 const RENEWAL_TEMPLATE_ID = '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I';
