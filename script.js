@@ -1478,6 +1478,7 @@ function renderTable() {
         <th>Extended Term</th>
         <th>Representative</th>
         <th>Date Signed</th>
+        <th>Date Sent</th>
         <th>Status</th>
         <th>Files</th>
         <th>Actions</th>
@@ -1496,7 +1497,8 @@ function renderTable() {
           rec.unitNo,
           rec.renewalOptions,
           rec.representative,
-          rec.status
+          rec.status,
+          rec.dateSent || rec['Date Sent']
         ].join(' ').toLowerCase().includes(searchVal);
       });
 
@@ -1506,7 +1508,7 @@ function renderTable() {
     if (filtered.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="15" class="text-center py-8 text-slate-500">
+          <td colspan="16" class="text-center py-8 text-slate-500">
             No records in <strong>RENEWAL</strong>. Click <strong>+ New Renewal Form</strong> to add one.
           </td>
         </tr>
@@ -1544,6 +1546,7 @@ function renderTable() {
       const extRange = (rec.startExtendedContract || rec.endExtendedContract)
         ? `${escapeHtml(rec.startExtendedContract || '—')} to ${escapeHtml(rec.endExtendedContract || '—')}`
         : '—';
+      const dateSentVal = rec.dateSent || rec['Date Sent'] || '';
 
       const signedBadge = (rec.tenantSigned && statusLower !== 'signed')
         ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Signed</span>`
@@ -1563,6 +1566,7 @@ function renderTable() {
           <td>${extRange}</td>
           <td>${escapeHtml(rec.representative || rec.propertyRep || '—')}</td>
           <td>${escapeHtml(rec.dateSigned || '—')}</td>
+          <td>${escapeHtml(dateSentVal || '—')}</td>
           <td>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badgeClass}">
               ${escapeHtml(rec.status || 'Pending')}
