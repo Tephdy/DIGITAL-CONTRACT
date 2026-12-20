@@ -1329,7 +1329,7 @@ function initDocViewerController() {
       return JSON.parse(body);
     } catch (_) {
       if (/^\s*(<!doctype html|<html)/i.test(body)) {
-        throw new Error('This page is being served without the signing API. Run "npm start" for local use or open the deployed Vercel app.');
+        throw new Error('This staff app is being served by a static preview without its API. Run "npm start" for local use, or set SIGNING_API_URL in app-config.js to the Vercel signing API and allow this page origin in Vercel SIGNING_ADMIN_ORIGINS.');
       }
       throw new Error(`The signing service returned an invalid response (HTTP ${response.status}).`);
     }
@@ -1499,7 +1499,7 @@ function initDocViewerController() {
       pollTenantSigningSession();
     } catch (error) {
       const message = error.message === 'Failed to fetch'
-        ? 'Cannot reach the signing service. Check the internet connection or deployment, or run "npm start" for local use.'
+        ? 'Cannot reach the signing service. Check SIGNING_API_URL, the Vercel deployment, and its allowed staff origins, or run "npm start" for local use.'
         : error.message;
       await notifyUser({
         type: 'error',
