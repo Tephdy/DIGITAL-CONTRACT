@@ -1,0 +1,227 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #17231d;
+  background: #f2f6f3;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #f2f6f3;
+}
+
+button, input { font: inherit; }
+button, a, input { -webkit-tap-highlight-color: transparent; }
+
+.page-shell {
+  width: min(100% - 24px, 760px);
+  margin: 0 auto;
+  padding: max(18px, env(safe-area-inset-top)) 0 max(24px, env(safe-area-inset-bottom));
+}
+
+.brand-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 2px 18px;
+}
+
+.brand-logo {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  object-fit: contain;
+  border-radius: 12px;
+  background: white;
+  padding: 4px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  color: #47735c;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+h1, h2, h3, p { margin-top: 0; }
+h1 { margin-bottom: 0; font-size: 19px; line-height: 1.25; }
+h2 { margin-bottom: 0; font-size: 18px; line-height: 1.3; }
+h3 { margin-bottom: 0; font-size: 14px; }
+
+.contract-card, .signature-card, .state-card {
+  border: 1px solid #dce5de;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgb(22 57 37 / 5%);
+}
+
+.contract-card, .signature-card { padding: 18px; margin-bottom: 16px; }
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.control-number {
+  max-width: 48%;
+  overflow-wrap: anywhere;
+  color: #53665b;
+  font-size: 11px;
+  text-align: right;
+}
+
+.contract-details {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin: 0;
+}
+
+.contract-details > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid #edf1ee;
+}
+
+.contract-details dt { color: #607066; font-size: 13px; }
+.contract-details dd { margin: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+
+.terms-wrap, .document-wrap { margin-top: 17px; }
+.terms-wrap p { margin: 8px 0 0; color: #34443a; font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.document-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.document-access-note { margin: 0 0 8px; color: #745214; font-size: 12px; line-height: 1.5; }
+.text-link { min-height: 44px; display: inline-flex; align-items: center; color: #17653f; font-size: 13px; font-weight: 700; }
+
+.document-wrap iframe {
+  display: block;
+  width: 100%;
+  height: min(72vh, 680px);
+  min-height: 340px;
+  border: 1px solid #dce5de;
+  border-radius: 10px;
+  background: #f8faf8;
+}
+
+.supporting-copy, .field-help, .privacy-note { color: #53665b; font-size: 13px; line-height: 1.55; }
+.supporting-copy { margin-bottom: 18px; }
+.signer-field { margin-bottom: 18px; }
+.signer-field label, .signature-panel > label { display: block; margin-bottom: 7px; font-size: 13px; font-weight: 750; }
+
+.signer-field input, #typedSignature {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid #b9c9be;
+  border-radius: 10px;
+  background: #fff;
+  color: #17231d;
+  font-size: 16px;
+}
+
+.signature-method { margin: 0 0 14px; padding: 0; border: 0; }
+.signature-method legend { margin-bottom: 8px; font-size: 13px; font-weight: 750; }
+.method-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.method-option {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid #cbd8cf;
+  border-radius: 10px;
+  background: #f8faf8;
+  font-size: 14px;
+  font-weight: 650;
+}
+.method-option input, .consent-row input { width: 20px; height: 20px; accent-color: #17653f; }
+
+.signature-panel { margin-bottom: 16px; }
+.field-help { margin-bottom: 9px; font-size: 12px; }
+.canvas-wrap {
+  overflow: hidden;
+  border: 2px dashed #9cb5a4;
+  border-radius: 12px;
+  background: #fff;
+  touch-action: none;
+}
+#signatureCanvas { display: block; width: 100%; height: 150px; touch-action: none; }
+
+.secondary-button, .primary-button {
+  display: flex;
+  width: 100%;
+  min-height: 50px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.secondary-button {
+  margin-top: 9px;
+  border: 1px solid #cbd8cf;
+  background: #fff;
+  color: #33483a;
+}
+
+.primary-button {
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 0;
+  background: #17653f;
+  color: #fff;
+}
+
+.primary-button:disabled { opacity: .65; cursor: wait; }
+.consent-row { display: flex; align-items: flex-start; gap: 11px; font-size: 13px; line-height: 1.5; }
+.consent-row input { flex: 0 0 20px; margin: 1px 0 0; }
+.required-badge { border-radius: 999px; background: #edf6ef; padding: 6px 9px; color: #17653f; font-size: 11px; font-weight: 750; }
+.privacy-note { margin: 11px 0 0; text-align: center; font-size: 11px; }
+.form-error { margin: 14px 0 0; padding: 11px 12px; border: 1px solid #f0c4c4; border-radius: 10px; background: #fff4f4; color: #9c2525; font-size: 13px; line-height: 1.5; }
+
+.state-card { display: flex; min-height: 120px; align-items: center; justify-content: center; gap: 12px; padding: 20px; color: #415448; font-size: 14px; }
+.state-card p { margin: 0; }
+.state-card.error { display: block; border-color: #edcaca; background: #fffafa; color: #812a2a; line-height: 1.6; }
+.state-card.success { display: block; border-color: #bedac7; background: #f5fbf6; color: #1b5b36; line-height: 1.6; }
+.loader { width: 20px; height: 20px; border: 2px solid #d4e0d7; border-top-color: #17653f; border-radius: 50%; animation: spin .8s linear infinite; }
+.page-footer { padding: 8px 0 0; color: #708077; font-size: 11px; text-align: center; }
+.hidden { display: none !important; }
+
+:focus-visible { outline: 3px solid #d28a16; outline-offset: 3px; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (min-width: 620px) {
+  .page-shell { padding-top: 28px; }
+  .brand-header { padding-bottom: 22px; }
+  .contract-card, .signature-card { padding: 24px; }
+  .contract-details { grid-template-columns: 1fr 1fr; column-gap: 22px; }
+  .contract-details > div { grid-template-columns: 90px minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}

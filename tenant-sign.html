@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#135c3b">
+  <meta name="referrer" content="no-referrer">
+  <title>Review &amp; Sign Your Contract</title>
+  <link rel="icon" href="/img/logo.ico" type="image/x-icon">
+  <link rel="stylesheet" href="/tenant-sign.css">
+  <script src="/tenant-sign.js" defer></script>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="brand-header">
+      <img src="/img/1.png" alt="Eve's Residences" class="brand-logo">
+      <div>
+        <p class="eyebrow">EVE'S RESIDENCES</p>
+        <h1>Review &amp; sign your contract</h1>
+      </div>
+    </header>
+
+    <section id="pageState" class="state-card" aria-live="polite">
+      <div class="loader" aria-hidden="true"></div>
+      <p>Loading your contract securely…</p>
+    </section>
+
+    <div id="signingContent" class="hidden">
+      <section class="contract-card" aria-labelledby="contractHeading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">YOUR CONTRACT</p>
+            <h2 id="contractHeading">Contract details</h2>
+          </div>
+          <span id="contractControlNumber" class="control-number"></span>
+        </div>
+
+        <dl class="contract-details">
+          <div><dt>Tenant</dt><dd id="tenantName"></dd></div>
+          <div><dt>Property</dt><dd id="propertyName"></dd></div>
+          <div><dt>Unit</dt><dd id="unitNumber"></dd></div>
+          <div><dt>Lease period</dt><dd id="leasePeriod"></dd></div>
+          <div><dt>Monthly rate</dt><dd id="monthlyRate"></dd></div>
+        </dl>
+
+        <div id="contractTermsWrap" class="terms-wrap hidden">
+          <h3>Agreement terms</h3>
+          <p id="contractTerms"></p>
+        </div>
+
+        <div id="documentWrap" class="document-wrap hidden">
+          <div class="document-heading">
+            <h3>Contract document</h3>
+            <a id="openDocumentLink" class="text-link" target="_blank" rel="noopener noreferrer">Open document</a>
+          </div>
+          <p class="document-access-note">Please review the full document before signing. If the preview is blank or asks you to sign in, stop and ask office staff for help.</p>
+          <iframe id="contractFrame" title="Contract document preview" referrerpolicy="no-referrer" loading="lazy"></iframe>
+        </div>
+      </section>
+
+      <form id="signatureForm" class="signature-card" novalidate>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">TENANT SIGNATURE</p>
+            <h2>Sign to confirm</h2>
+          </div>
+          <span class="required-badge">Required</span>
+        </div>
+
+        <p class="supporting-copy">Review the contract above. You can draw your signature with your finger or enter your full name using the keyboard.</p>
+
+        <div class="signer-field">
+          <label for="signedName">Your full name</label>
+          <input id="signedName" name="signedName" type="text" autocomplete="name" maxlength="150" required>
+        </div>
+
+        <fieldset class="signature-method">
+          <legend>Signature method</legend>
+          <div class="method-options">
+            <label class="method-option">
+              <input type="radio" name="signatureMethod" value="drawn" checked>
+              <span>Draw</span>
+            </label>
+            <label class="method-option">
+              <input type="radio" name="signatureMethod" value="typed">
+              <span>Type</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div id="drawPanel" class="signature-panel">
+          <label for="signatureCanvas">Draw your signature</label>
+          <p id="signatureInstructions" class="field-help">Use your finger or a stylus inside the box. To sign without drawing, choose “Type” above.</p>
+          <div class="canvas-wrap">
+            <canvas id="signatureCanvas" width="720" height="260" role="img" aria-label="Signature drawing area. Use a finger or stylus, or choose the Type option." aria-describedby="signatureInstructions" tabindex="0"></canvas>
+          </div>
+          <button id="clearSignature" class="secondary-button" type="button">Clear signature</button>
+        </div>
+
+        <div id="typedPanel" class="signature-panel hidden">
+          <label for="typedSignature">Type your full name as your signature</label>
+          <input id="typedSignature" type="text" maxlength="150" autocomplete="name">
+          <p class="field-help">Your typed name will be recorded as your electronic signature.</p>
+        </div>
+
+        <label class="consent-row" for="acceptTerms">
+          <input id="acceptTerms" type="checkbox" required>
+          <span>I have reviewed this contract and agree to sign it electronically. I understand this action will finalize my signature.</span>
+        </label>
+
+        <p id="formError" class="form-error hidden" role="alert"></p>
+        <button id="submitSignature" class="primary-button" type="submit">Sign contract</button>
+        <p class="privacy-note">This signing link is for this contract only and expires automatically.</p>
+      </form>
+    </div>
+
+    <footer class="page-footer">Eve's Residences · Contract signing</footer>
+  </main>
+</body>
+</html>
