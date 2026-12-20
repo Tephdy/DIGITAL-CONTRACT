@@ -6,6 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'dist');
 const publicFiles = [
+  ['vercel-index.html', 'index.html'],
   ['tenant-sign.html', 'tenant-sign.html'],
   ['tenant-sign.css', 'tenant-sign.css'],
   ['tenant-sign.js', 'tenant-sign.js'],
