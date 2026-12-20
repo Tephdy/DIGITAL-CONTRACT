@@ -2,17 +2,11 @@
   "name": "digital-contract-signing",
   "version": "1.0.0",
   "private": true,
-  "description": "Optional online and local tenant QR contract signing",
+  "description": "Local static host for the contract staff app; tenant signing runs in Google Apps Script",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "build:vercel": "node scripts/build-vercel.js",
-    "start": "node server.js",
-    "test": "node --test"
-  },
-  "dependencies": {
-    "@upstash/redis": "^1.35.6",
-    "qrcode": "^1.5.4"
+    "start": "node server.js"
   }
 }

@@ -1,6 +1,5 @@
 const {
   WEB_APP_URL,
-  SIGNING_API_URL,
   ROOT_FOLDER_ID,
   RESERVATION_TEMPLATE_ID,
   RENEWAL_TEMPLATE_ID,
@@ -925,7 +924,6 @@ function initDocViewerController() {
   const tenantQrImageWrap = document.getElementById('tenantSigningQrImageWrap');
   const tenantQrUrl = document.getElementById('tenantSigningQrUrl');
   const tenantQrExpiry = document.getElementById('tenantSigningQrExpiry');
-  let localSigningAdminToken = '';
   let tenantQrSession = null;
   let tenantQrPollTimer = null;
 
@@ -1323,51 +1321,6 @@ function initDocViewerController() {
     });
   }
 
-  async function readLocalSigningApiResponse(response) {
-    const body = await response.text();
-    try {
-      return JSON.parse(body);
-    } catch (_) {
-      if (/^\s*(<!doctype html|<html)/i.test(body)) {
-        throw new Error('This staff app is being served by a static preview without its API. Run "npm start" for local use, or set SIGNING_API_URL in app-config.js to the Vercel signing API and allow this page origin in Vercel SIGNING_ADMIN_ORIGINS.');
-      }
-      throw new Error(`The signing service returned an invalid response (HTTP ${response.status}).`);
-    }
-  }
-
-  function getSigningApiUrl(path) {
-    const baseUrl = String(SIGNING_API_URL || '').trim().replace(/\/+$/, '');
-    return `${baseUrl}${path}`;
-  }
-
-  async function getLocalSigningAdminToken() {
-    if (localSigningAdminToken) return localSigningAdminToken;
-    const storedToken = window.sessionStorage.getItem('tenantSigningAdminToken');
-    if (storedToken) {
-      localSigningAdminToken = storedToken;
-      return localSigningAdminToken;
-    }
-    const response = await fetch(getSigningApiUrl('/api/admin/config'), { cache: 'no-store' });
-    const data = await readLocalSigningApiResponse(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.error || 'Could not verify access to the signing service.');
-    }
-    if (data.adminToken) {
-      localSigningAdminToken = data.adminToken;
-      return localSigningAdminToken;
-    }
-    if (data.requiresAdminToken) {
-      const suppliedToken = window.prompt('Enter the signing administrator token configured for this Vercel deployment.');
-      if (!suppliedToken || !suppliedToken.trim()) {
-        throw new Error('A signing administrator token is required to create a QR code.');
-      }
-      localSigningAdminToken = suppliedToken.trim();
-      window.sessionStorage.setItem('tenantSigningAdminToken', localSigningAdminToken);
-      return localSigningAdminToken;
-    }
-    throw new Error(data.error || 'The signing service did not provide administrator access.');
-  }
-
   function closeTenantQrModal() {
     tenantQrModal?.classList.add('hidden');
     tenantQrModal?.classList.remove('flex');
@@ -1403,12 +1356,11 @@ function initDocViewerController() {
   async function pollTenantSigningSession() {
     if (!tenantQrSession) return;
     try {
-      const response = await fetch(getSigningApiUrl(`/api/signing-sessions/${encodeURIComponent(tenantQrSession.id)}`), {
-        cache: 'no-store',
-        headers: { Authorization: `Bearer ${localSigningAdminToken}` }
-      });
-      const data = await readLocalSigningApiResponse(response);
-      if (response.ok && data.status === 'complete') {
+      const data = await callBackend({
+        action: 'getTenantSigningSessionStatus',
+        sessionId: tenantQrSession.id
+      }, 15000);
+      if (data.status === 'complete') {
         clearTimeout(tenantQrPollTimer);
         tenantQrPollTimer = null;
         if (data.record) {
@@ -1422,12 +1374,16 @@ function initDocViewerController() {
         tenantQrExpiry?.classList.add('hidden');
         return;
       }
-      if (data.status === 'expired') {
+      if (data.status === 'expired' || data.status === 'failed') {
         clearTimeout(tenantQrPollTimer);
         tenantQrPollTimer = null;
         tenantQrSession = null;
         setSignatureLocked(signatureLocked, signatureLocked);
-        if (tenantQrStatus) tenantQrStatus.textContent = 'This QR code has expired. Create a new code if the tenant still needs to sign.';
+        if (tenantQrStatus) {
+          tenantQrStatus.textContent = data.status === 'expired'
+            ? 'This QR code has expired. Create a new code if the tenant still needs to sign.'
+            : `The signing update needs staff attention: ${data.lastError || 'check the contract row and linked document before creating another QR.'}`;
+        }
         return;
       }
       if (tenantQrStatus && data.status === 'processing') {
@@ -1438,7 +1394,7 @@ function initDocViewerController() {
     } catch (_) {
       if (tenantQrStatus) tenantQrStatus.textContent = 'Checking signing status… The app will retry automatically.';
     }
-    tenantQrPollTimer = window.setTimeout(pollTenantSigningSession, 2500);
+    tenantQrPollTimer = window.setTimeout(pollTenantSigningSession, 5000);
   }
 
   createTenantQrBtn?.addEventListener('click', async () => {
@@ -1458,25 +1414,24 @@ function initDocViewerController() {
     createTenantQrBtn.disabled = true;
     createTenantQrBtn.textContent = 'Creating signing QR…';
     try {
-      const adminToken = await getLocalSigningAdminToken();
-      const record = buildUpdatedViewerRecord();
-      const response = await fetch(getSigningApiUrl('/api/signing-sessions'), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ tab: activeMeta.tab, record })
-      });
-      const data = await readLocalSigningApiResponse(response);
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || 'Could not create a tenant signing QR.');
+      if (typeof window.qrcode !== 'function') {
+        throw new Error('The QR generator did not load. Check your internet connection and try again.');
       }
+      const record = buildUpdatedViewerRecord();
+      const data = await callBackend({
+        action: 'createTenantSigningSession',
+        tab: activeMeta.tab,
+        record
+      });
+      const qr = window.qrcode(0, 'M');
+      qr.addData(data.signingUrl);
+      qr.make();
+      const qrDataUrl = qr.createDataURL(8, 4);
 
       if (tenantQrPollTimer) clearTimeout(tenantQrPollTimer);
       tenantQrSession = { id: data.sessionId, tab: activeMeta.tab, idx: activeMeta.idx };
       if (tenantQrImage) {
-        tenantQrImage.src = data.qrDataUrl;
+        tenantQrImage.src = qrDataUrl;
         tenantQrImageWrap?.classList.remove('hidden');
       }
       if (tenantQrUrl) {
@@ -1490,21 +1445,16 @@ function initDocViewerController() {
       createTenantQrBtn.disabled = true;
       createTenantQrBtn.textContent = 'Signing QR Active — Waiting for Tenant';
       if (tenantQrStatus) {
-        tenantQrStatus.textContent = (String(SIGNING_API_URL || '').trim() || window.location.protocol === 'https:')
-          ? 'The tenant can scan this QR code from any internet connection; office Wi-Fi is not required.'
-          : 'Ask the tenant to connect to the office Wi-Fi and scan this QR code.';
+        tenantQrStatus.textContent = 'The tenant can scan this QR code from any internet connection; office Wi-Fi is not required.';
       }
       tenantQrModal?.classList.remove('hidden');
       tenantQrModal?.classList.add('flex');
       pollTenantSigningSession();
     } catch (error) {
-      const message = error.message === 'Failed to fetch'
-        ? 'Cannot reach the signing service. Check SIGNING_API_URL, the Vercel deployment, and its allowed staff origins, or run "npm start" for local use.'
-        : error.message;
       await notifyUser({
         type: 'error',
         title: 'Could Not Create QR',
-        message
+        message: error.message || 'Could not create a tenant signing QR using Google Apps Script.'
       });
     } finally {
       createTenantQrBtn.disabled = signatureLocked || Boolean(tenantQrSession);

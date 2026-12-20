@@ -1,7 +1,7 @@
 'use strict';
 
 (() => {
-  const token = new URLSearchParams(window.location.search).get('token') || '';
+  const token = TENANT_SIGNING_TOKEN || '';
   const pageState = document.getElementById('pageState');
   const content = document.getElementById('signingContent');
   const form = document.getElementById('signatureForm');
@@ -67,7 +67,7 @@
     if (!value) return '';
     try {
       const url = new URL(value);
-      if (!['https:', 'http:'].includes(url.protocol)) return '';
+      if (url.protocol !== 'https:') return '';
       if (url.hostname === 'docs.google.com') {
         return url.href.replace(/\/(edit|view)(\?.*)?$/, '/preview');
       }
@@ -157,34 +157,36 @@
     });
   });
 
-  async function loadContract() {
+  function loadContract() {
     if (!signingToken) {
       showState('This signing link is incomplete. Please ask office staff for a new QR code.', 'error');
       return;
     }
-    try {
-      const response = await fetch(`/api/tenant-signing/${encodeURIComponent(signingToken)}`, {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' }
-      });
-      const data = await response.json();
-      if (!response.ok || !data.success) {
-        showState(data.error || 'This signing link is not available.', 'error');
-        return;
-      }
-      if (data.status === 'complete') {
-        showState('This contract has already been signed. Thank you.', 'success');
-        return;
-      }
-      renderContract(data.contract);
-      pageState.classList.add('hidden');
-      content.classList.remove('hidden');
-    } catch (_) {
-      showState('Could not load the contract. Check your internet connection and ask office staff for a new signing link if needed.', 'error');
-    }
+    google.script.run
+      .withSuccessHandler((data) => {
+        if (!data || !data.success) {
+          showState((data && data.error) || 'This signing link is not available.', 'error');
+          return;
+        }
+        if (data.status === 'complete') {
+          showState('This contract has already been signed. Thank you.', 'success');
+          return;
+        }
+        if (data.status === 'processing') {
+          showState('Your signature is already being processed. Please wait and ask office staff to confirm the update.', 'loading');
+          return;
+        }
+        renderContract(data.contract);
+        pageState.classList.add('hidden');
+        content.classList.remove('hidden');
+      })
+      .withFailureHandler((error) => {
+        showState((error && error.message) || 'Could not load the contract. Check your internet connection and ask office staff for help.', 'error');
+      })
+      .getTenantSigningSession(signingToken);
   }
 
-  form.addEventListener('submit', async (event) => {
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
     hideError();
     const fullName = signedName.value.trim();
@@ -208,33 +210,30 @@
 
     submitButton.disabled = true;
     submitButton.textContent = 'Submitting signature…';
-    try {
-      const response = await fetch(`/api/tenant-signing/${encodeURIComponent(signingToken)}/sign`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          accepted: true,
-          signedName: fullName,
-          signatureType: method,
-          signature
-        })
-      });
-      const data = await response.json();
-      if (!response.ok || !data.success) {
-        showError(data.error || 'Your signature could not be submitted. Ask office staff for help.');
+    google.script.run
+      .withSuccessHandler((data) => {
+        if (!data || !data.success || data.status !== 'complete') {
+          showError((data && data.error) || 'Your signature could not be confirmed. Ask office staff for help.');
+          submitButton.disabled = false;
+          submitButton.textContent = 'Sign contract';
+          return;
+        }
+        signingToken = '';
+        form.classList.add('hidden');
+        document.querySelector('.contract-card').classList.add('hidden');
+        showState('Your signature has been added to the Google Doc, a signed PDF has been uploaded, and the contract system has been updated. Thank you.', 'success');
+      })
+      .withFailureHandler((error) => {
+        showError((error && error.message) || 'A connection error prevented submission. Ask office staff to confirm the signing status before trying again.');
         submitButton.disabled = false;
         submitButton.textContent = 'Sign contract';
-        return;
-      }
-      signingToken = '';
-      form.classList.add('hidden');
-      document.querySelector('.contract-card').classList.add('hidden');
-      showState('Your signature has been added to the Google Doc, a signed PDF has been uploaded, and the contract system has been updated. Thank you.', 'success');
-    } catch (_) {
-      showError('A connection error prevented submission. Your signature was not confirmed. Please ask office staff for help.');
-      submitButton.disabled = false;
-      submitButton.textContent = 'Sign contract';
-    }
+      })
+      .submitTenantSignature(signingToken, {
+        accepted: true,
+        signedName: fullName,
+        signatureType: method,
+        signature: signature
+      });
   });
 
   loadContract();

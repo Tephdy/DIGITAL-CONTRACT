@@ -1,19 +1,19 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <base target="_top">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#135c3b">
   <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow,noarchive">
   <title>Review &amp; Sign Your Contract</title>
-  <link rel="icon" href="/img/logo.ico" type="image/x-icon">
-  <link rel="stylesheet" href="/tenant-sign.css">
-  <script src="/tenant-sign.js" defer></script>
+  <style><?!= include('TenantSignCss'); ?></style>
 </head>
 <body>
   <main class="page-shell">
     <header class="brand-header">
-      <img src="/img/1.png" alt="Eve's Residences" class="brand-logo">
+      <div class="brand-mark" aria-hidden="true">E</div>
       <div>
         <p class="eyebrow">EVE'S RESIDENCES</p>
         <h1>Review &amp; sign your contract</h1>
@@ -21,7 +21,7 @@
     </header>
 
     <section id="pageState" class="state-card" aria-live="polite">
-      <div class="loader" aria-hidden="true"></div>
+      <span class="loader" aria-hidden="true"></span>
       <p>Loading your contract securely…</p>
     </section>
 
@@ -116,5 +116,9 @@
 
     <footer class="page-footer">Eve's Residences · Contract signing</footer>
   </main>
+  <script>
+    var TENANT_SIGNING_TOKEN = <?!= JSON.stringify(signingToken) ?>;
+  </script>
+  <script><?!= include('TenantSignJs'); ?></script>
 </body>
 </html>
