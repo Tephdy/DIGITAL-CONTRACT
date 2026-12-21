@@ -1,7 +1,7 @@
 'use strict';
 
 const CONTRACT_APP_CONFIG = Object.freeze({
-  WEB_APP_URL: 'https://script.google.com/macros/s/AKfycby0esERH_3fVwZpqTrcAQVU0jvbMfKSQACy1cyXUysofeALeDHqLHIIv6rQ7RdU2mp5/exec',
+WEB_APP_URL: 'https://script.google.com/macros/s/AKfycbxMRNZnrVSZNknHONSCl4LnpcGe8Sgo5G13p7i9855iEG8S4zYCBNJc4pFIu8rJMbug2A/exec',
   ROOT_FOLDER_ID: '1_Iq4oECdy-HkAGLoImQG07sH2toj9GoI',
   RESERVATION_TEMPLATE_ID: '1-n-nniopLAnO8bhaFTUb_-ys7vy9eKVwF7EdIwhQtbM',
   RENEWAL_TEMPLATE_ID: '1nECAeHP1nGgjbGGUSPkVyJdnN0Eoi8Mbz2pmyBDS51I',
