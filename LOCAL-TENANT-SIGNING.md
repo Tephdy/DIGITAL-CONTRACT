@@ -10,14 +10,14 @@ Run `npm start` and open `http://127.0.0.1:4173`. This is only a local static ho
 
 1. In the Apps Script project connected to the contract spreadsheet, replace `code.gs` with the updated workspace version and add three HTML files named `TenantSign`, `TenantSignCss`, and `TenantSignJs`. Copy the matching `.html` workspace files into those Apps Script HTML files.
 2. Run/authorize the script as its owner for Sheets, Drive, and Docs access, then deploy a new web-app version that executes as the spreadsheet owner. The deployed URL must match `WEB_APP_URL` in `app-config.js`.
-3. Ensure the linked Google Doc/PDF is viewable by the tenant. The signing page does not change Drive sharing permissions.
+3. Creating a tenant QR changes the linked Google Doc and existing PDF to **Anyone with the link — Viewer**. Confirm that this is appropriate for the contract before creating the QR.
 4. Open the staff contract app, select a saved contract that has an editable Google Doc, and click **Show Optional Tenant Signing QR**. The QR opens the Apps Script tenant page. A successful signature updates the Doc, uploads a `_Signed.pdf`, and updates the ledger.
 
 Apps Script creates a hidden `_TENANT_SIGNING_SESSIONS` sheet in the master spreadsheet when the first QR is created. Links are contract-specific, single-use, and expire after one hour. Expired and completed session rows are cleaned up after their retention period. Sessions left in `processing` or `failed` are retained and block another QR for that contract until an administrator checks the Doc and ledger and clears the session.
 
 ## Access and privacy
 
-Anyone who obtains a tenant QR/link can open that contract's signing page until the link expires. Do not share the QR outside the intended tenant. Do not broaden the web-app audience without reviewing the access controls on the existing Apps Script API: it also serves staff actions and contract data. The tenant page itself does not make Drive documents public.
+Anyone who obtains a tenant QR/link can open that contract's signing page until the link expires. The source Doc, existing PDF, and generated signed PDF are also viewable by anyone who obtains their Drive links. Do not share the QR or document links outside the intended tenant. Do not broaden the web-app audience without reviewing the access controls on the existing Apps Script API: it also serves staff actions and contract data.
 
 The staff app generates QR images in the browser using a QR library loaded from jsDelivr; the signing URL is encoded locally and is not sent to a QR-generation service.
 

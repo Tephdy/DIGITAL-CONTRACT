@@ -635,9 +635,24 @@ function resolveTenantSigningRecord_(payload) {
   const pdfUrl = String(pdfCol > 0 ? sheet.getRange(row, pdfCol).getDisplayValue() : '').trim();
   if (!docUrl) throw new Error('Generate the editable Google Doc before creating a tenant signing link.');
   const docIdMatch = docUrl.match(/[-\w]{25,}/);
-  if (!docIdMatch || DriveApp.getFileById(docIdMatch[0]).getMimeType() !== MimeType.GOOGLE_DOCS) {
+  if (!docIdMatch) {
     throw new Error('The linked contract must be an editable Google Doc.');
   }
+  const docFile = DriveApp.getFileById(docIdMatch[0]);
+  if (docFile.getMimeType() !== MimeType.GOOGLE_DOCS) {
+    throw new Error('The linked contract must be an editable Google Doc.');
+  }
+  let pdfFile = null;
+  if (pdfUrl) {
+    const pdfIdMatch = pdfUrl.match(/[-\w]{25,}/);
+    if (!pdfIdMatch) throw new Error('The linked contract PDF could not be opened from Google Drive.');
+    pdfFile = DriveApp.getFileById(pdfIdMatch[0]);
+    if (pdfFile.getMimeType() !== MimeType.PDF) {
+      throw new Error('The linked contract PDF is not a Google Drive PDF.');
+    }
+  }
+  docFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  if (pdfFile) pdfFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
   const nameCol = findColumnIndexByHeader(sheet, 'FULLNAME', isRes || isRen ? 2 : 4);
   const unitHeader = isRes ? 'UNIT NUMBER/TYPE' : (isRen ? 'Unit No.:' : 'UNIT NO.');

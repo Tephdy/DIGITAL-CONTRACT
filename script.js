@@ -849,7 +849,7 @@ function ensureTenantQrModal() {
         </div>
         <p id="tenantSigningQrStatus" class="mt-4 text-sm font-semibold text-slate-800" role="status" aria-live="polite"></p>
         <div id="tenantSigningQrImageWrap" class="hidden mt-4 flex justify-center rounded-xl border border-slate-200 bg-white p-3">
-          <img id="tenantSigningQrImage" class="h-64 w-64 max-w-full object-contain" alt="QR code for this tenant's contract signing page" />
+          <img id="tenantSigningQrImage" class="h-80 w-80 max-w-full object-contain" alt="QR code for this tenant's contract signing page" />
         </div>
         <label for="tenantSigningQrUrl" class="mt-4 block text-xs font-semibold text-slate-700">Tenant signing link</label>
         <input id="tenantSigningQrUrl" readonly class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700" />
@@ -1424,9 +1424,9 @@ function initDocViewerController() {
         record
       });
       const qr = window.qrcode(0, 'M');
-      qr.addData(data.signingUrl);
+      qr.addData(data.signingUrl, 'Byte');
       qr.make();
-      const qrDataUrl = qr.createDataURL(8, 4);
+      const qrDataUrl = qr.createDataURL(8);
 
       if (tenantQrPollTimer) clearTimeout(tenantQrPollTimer);
       tenantQrSession = { id: data.sessionId, tab: activeMeta.tab, idx: activeMeta.idx };
