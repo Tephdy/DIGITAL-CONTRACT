@@ -241,43 +241,6 @@ function notifyUser(options) {
   return Promise.resolve(true);
 }
 
-function showSignatureLockedPrompt() {
-  const modal = document.getElementById('customNotifyModal');
-  if (!modal) {
-    alert('Signature Locked. Contact the System Administrator.');
-    return;
-  }
-
-  const title = document.getElementById('customNotifyTitle');
-  const message = document.getElementById('customNotifyMessage');
-  const header = document.getElementById('customNotifyHeader');
-  const icon = document.getElementById('customNotifyIcon');
-  const closeButtons = [
-    document.getElementById('customNotifyCloseBtn'),
-    document.getElementById('customNotifyOkBtn')
-  ].filter(Boolean);
-
-  if (title) title.textContent = 'Signature Locked';
-  if (message) message.textContent = 'This document has been signed and the signature field is locked. Contact the System Administrator to make any signature changes.';
-  if (header) header.className = 'px-5 py-3.5 bg-rose-700 text-white flex items-center justify-between';
-  if (icon) icon.textContent = '!';
-
-  if (modal.dataset.lockPromptInitialized !== '1') {
-    const close = () => {
-      modal.classList.add('hidden');
-      modal.classList.remove('flex');
-    };
-    closeButtons.forEach((button) => button.addEventListener('click', close));
-    modal.addEventListener('click', (event) => {
-      if (event.target === modal) close();
-    });
-    modal.dataset.lockPromptInitialized = '1';
-  }
-
-  modal.classList.remove('hidden', 'z-50');
-  modal.classList.add('flex', 'z-[60]');
-}
-
 function createEmptyTabsMap() {
   const map = {};
   ALL_TABS.forEach(t => { map[t] = []; });
@@ -771,10 +734,6 @@ function ensureDocViewerModal() {
                   <button type="button" id="sigModeTypeBtn" class="px-2.5 py-1 rounded-md text-slate-600 font-semibold">Type</button>
                 </div>
               </div>
-              <p id="signatureLockNotice" class="hidden rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800">
-                Signature Locked. Contact the System Administrator.
-              </p>
-
               <div id="sigDrawPanel" class="space-y-2">
                 <div class="border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 overflow-hidden">
                   <canvas id="tenantSignatureCanvas" width="440" height="170" class="w-full h-40 touch-none cursor-crosshair block bg-white"></canvas>
@@ -820,9 +779,6 @@ function ensureDocViewerModal() {
                   Download Signed Copy
                 </button>
               </div>
-              <button type="button" id="createTenantSigningQrBtn" class="w-full py-2.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 transition">
-                Show Optional Tenant Signing QR
-              </button>
             </div>
           </div>
         </div>
@@ -834,40 +790,8 @@ function ensureDocViewerModal() {
   }
 }
 
-function ensureTenantQrModal() {
-  if (document.getElementById('tenantSigningQrModal')) return;
-  const tpl = document.createElement('template');
-  tpl.innerHTML = `
-    <div id="tenantSigningQrModal" class="fixed inset-0 z-[70] hidden bg-slate-950/70 items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="tenantSigningQrTitle">
-      <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
-        <div class="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="tenantSigningQrTitle" class="text-base font-bold text-slate-900">Tenant signing QR</h2>
-            <p class="mt-1 text-xs text-slate-600">Optional tenant signing. Online QR links work from any internet connection.</p>
-          </div>
-          <button type="button" id="closeTenantSigningQrBtn" class="rounded-lg px-2 py-1 text-xl leading-none text-slate-500 hover:bg-slate-100" aria-label="Close QR code">&times;</button>
-        </div>
-        <p id="tenantSigningQrStatus" class="mt-4 text-sm font-semibold text-slate-800" role="status" aria-live="polite"></p>
-        <div id="tenantSigningQrImageWrap" class="hidden mt-4 flex justify-center rounded-xl border border-slate-200 bg-white p-3">
-          <img id="tenantSigningQrImage" class="h-80 w-80 max-w-full object-contain" alt="QR code for this tenant's contract signing page" />
-        </div>
-        <label for="tenantSigningQrUrl" class="mt-4 block text-xs font-semibold text-slate-700">Tenant signing link</label>
-        <input id="tenantSigningQrUrl" readonly class="mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700" />
-        <p id="tenantSigningQrExpiry" class="mt-2 text-[11px] text-slate-500"></p>
-        <p class="mt-3 text-[11px] leading-relaxed text-amber-800">Keep the QR code visible only to the tenant signing this contract. The link expires after one hour and can only be used once.</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button type="button" id="copyTenantSigningQrUrlBtn" class="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy link</button>
-          <button type="button" id="closeTenantSigningQrOkBtn" class="rounded-lg bg-[#217346] px-4 py-2 text-xs font-semibold text-white hover:bg-[#195a36]">Done</button>
-        </div>
-      </div>
-    </div>
-  `;
-  if (tpl.content.firstElementChild) document.body.appendChild(tpl.content.firstElementChild);
-}
-
 function initDocViewerController() {
   ensureDocViewerModal();
-  ensureTenantQrModal();
   const modal = document.getElementById('docViewerModal');
   if (!modal || modal.dataset.initialized === '1') return;
   modal.dataset.initialized = '1';
@@ -908,7 +832,6 @@ function initDocViewerController() {
   const typedSignatureInput = document.getElementById('typedSignatureInput');
   const clearPadBtn = document.getElementById('clearSignaturePadBtn');
   const applySigBtn = document.getElementById('applySignatureToDocBtn');
-  const signatureLockNotice = document.getElementById('signatureLockNotice');
 
   const canvas = document.getElementById('tenantSignatureCanvas');
   const ctx = canvas ? canvas.getContext('2d') : null;
@@ -917,15 +840,6 @@ function initDocViewerController() {
   const uploadSignedViewerBtn = document.getElementById('uploadSignedContractViewerBtn');
   const syncBackendBtn = document.getElementById('syncSignedDocBackendBtn');
   const downloadCopyBtn = document.getElementById('downloadSignedHtmlBtn');
-  const createTenantQrBtn = document.getElementById('createTenantSigningQrBtn');
-  const tenantQrModal = document.getElementById('tenantSigningQrModal');
-  const tenantQrStatus = document.getElementById('tenantSigningQrStatus');
-  const tenantQrImage = document.getElementById('tenantSigningQrImage');
-  const tenantQrImageWrap = document.getElementById('tenantSigningQrImageWrap');
-  const tenantQrUrl = document.getElementById('tenantSigningQrUrl');
-  const tenantQrExpiry = document.getElementById('tenantSigningQrExpiry');
-  let tenantQrSession = null;
-  let tenantQrPollTimer = null;
 
   let activeMeta = { tab: activeTab, idx: -1, preferredType: 'doc' };
   let activeRecord = null;
@@ -934,36 +848,6 @@ function initDocViewerController() {
   let hasDrawnStroke = false;
   let appliedSignatureImage = '';
   let appliedTypedSignature = '';
-  let signatureLocked = false;
-
-  function setSignatureLocked(locked, lockActions = locked) {
-    signatureLocked = Boolean(locked);
-    [sigModeDrawBtn, sigModeTypeBtn, clearPadBtn, applySigBtn, typedSignatureInput, fSignedDate]
-      .filter(Boolean)
-      .forEach((control) => {
-        control.disabled = signatureLocked;
-        control.setAttribute('aria-disabled', String(signatureLocked));
-      });
-    [saveToRowBtn, syncBackendBtn].filter(Boolean).forEach((control) => {
-      control.disabled = Boolean(lockActions);
-      control.setAttribute('aria-disabled', String(Boolean(lockActions)));
-      control.classList.toggle('opacity-50', Boolean(lockActions));
-      control.classList.toggle('cursor-not-allowed', Boolean(lockActions));
-    });
-    if (createTenantQrBtn) {
-      createTenantQrBtn.disabled = signatureLocked || Boolean(tenantQrSession);
-      createTenantQrBtn.setAttribute('aria-disabled', String(signatureLocked || Boolean(tenantQrSession)));
-      createTenantQrBtn.classList.toggle('opacity-50', signatureLocked || Boolean(tenantQrSession));
-      createTenantQrBtn.classList.toggle('cursor-not-allowed', signatureLocked || Boolean(tenantQrSession));
-    }
-    if (canvas) {
-      canvas.style.pointerEvents = signatureLocked ? 'none' : '';
-      canvas.classList.toggle('cursor-not-allowed', signatureLocked);
-      canvas.classList.toggle('cursor-crosshair', !signatureLocked);
-      canvas.setAttribute('aria-disabled', String(signatureLocked));
-    }
-    signatureLockNotice?.classList.toggle('hidden', !signatureLocked);
-  }
 
   function toEmbeddableUrl(url) {
     if (!url) return '';
@@ -1007,7 +891,7 @@ function initDocViewerController() {
   }
 
   function startStroke(evt) {
-    if (signatureLocked || !ctx || !canvas) return;
+    if (!ctx || !canvas) return;
     evt.preventDefault();
     configureCanvas();
     const pt = getCanvasPoint(evt);
@@ -1041,20 +925,12 @@ function initDocViewerController() {
   }
 
   clearPadBtn?.addEventListener('click', () => {
-    if (signatureLocked) {
-      showSignatureLockedPrompt();
-      return;
-    }
     clearCanvas();
     appliedSignatureImage = '';
     renderPaperPreview();
   });
 
   function setSigMode(mode) {
-    if (signatureLocked) {
-      showSignatureLockedPrompt();
-      return;
-    }
     sigMode = mode;
     const isDraw = mode === 'draw';
     if (sigModeDrawBtn) {
@@ -1136,10 +1012,6 @@ function initDocViewerController() {
   });
 
   applySigBtn?.addEventListener('click', async () => {
-    if (signatureLocked) {
-      showSignatureLockedPrompt();
-      return;
-    }
     if (fSignedDate && !fSignedDate.value) {
       fSignedDate.value = todayIso();
     }
@@ -1169,8 +1041,6 @@ function initDocViewerController() {
     }
     renderPaperPreview();
     activeRecord = Object.assign({}, activeRecord || {}, getActiveTenantSignaturePayload(), { tenantSigned: true });
-    setSignatureLocked(true, false);
-    showSignatureLockedPrompt();
   });
 
   function openViewer(data = {}, meta = {}) {
@@ -1180,7 +1050,6 @@ function initDocViewerController() {
       preferredType: meta.preferredType || 'doc'
     };
     activeRecord = Object.assign({}, data);
-    setSignatureLocked(false, false);
 
     const existingSig = getTenantSignatureValue(data);
     const isExistingImg = existingSig.startsWith('data:image/') || /^https?:\/\//i.test(existingSig);
@@ -1200,10 +1069,6 @@ function initDocViewerController() {
     if (fRate) fRate.value = numericRate ? String(numericRate) : '';
     if (fSignedDate) fSignedDate.value = data.dateSigned || data.signedDate || todayIso();
     if (fAgreementText) fAgreementText.value = data.agreementText || '';
-
-    const signedStatus = String(data.status || '').trim().toLowerCase() === 'signed';
-    const isSigned = Boolean(data.tenantSigned || signedStatus || existingSig || data.signedContractUrl);
-    setSignatureLocked(isSigned);
 
     const rawUrl = activeMeta.preferredType === 'pdf'
       ? (data.pdfUrl || data.signedContractUrl || data.docUrl || '')
@@ -1228,7 +1093,6 @@ function initDocViewerController() {
     renderPaperPreview();
     modal.classList.remove('hidden');
     modal.classList.add('flex');
-    if (isSigned) showSignatureLockedPrompt();
   }
 
   function closeViewer() {
@@ -1242,26 +1106,11 @@ function initDocViewerController() {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
-      if (tenantQrModal && !tenantQrModal.classList.contains('hidden')) {
-        closeTenantQrModal();
-      } else {
-        closeViewer();
-      }
+      closeViewer();
     }
   });
 
   function getActiveTenantSignaturePayload() {
-    if (signatureLocked) {
-      const savedSignature = getTenantSignatureValue(activeRecord);
-      const isImage = savedSignature.startsWith('data:image/') || /^https?:\/\//i.test(savedSignature);
-      return {
-        tenantSignature: savedSignature,
-        'TENANT SIGNATURE': savedSignature,
-        tenantSignatureDataUrl: isImage ? savedSignature : '',
-        tenantTypedSignature: (!isImage && savedSignature) ? savedSignature : '',
-        tenantSigned: true
-      };
-    }
     if (appliedSignatureImage) {
       return {
         tenantSignature: appliedSignatureImage,
@@ -1321,170 +1170,6 @@ function initDocViewerController() {
     });
   }
 
-  function closeTenantQrModal() {
-    tenantQrModal?.classList.add('hidden');
-    tenantQrModal?.classList.remove('flex');
-  }
-
-  function updateLocalRecordAfterTenantSigning(tab, idx, signedRecord) {
-    const rows = recordsByTab[tab] || [];
-    let target = rows[idx];
-    if (!target || (target.controlNumber && target.controlNumber !== signedRecord.controlNumber)) {
-      target = rows.find((row) =>
-        (signedRecord.sheetRow && String(row.sheetRow) === String(signedRecord.sheetRow)) ||
-        (signedRecord.controlNumber && row.controlNumber === signedRecord.controlNumber)
-      );
-    }
-    if (target) {
-      Object.assign(target, signedRecord);
-      saveStorage();
-      renderTabsBar();
-      renderTable();
-    }
-    if (activeMeta.tab === tab && activeMeta.idx === idx) {
-      activeRecord = Object.assign({}, activeRecord || {}, signedRecord);
-      const signature = getTenantSignatureValue(signedRecord);
-      const isImage = signature.startsWith('data:image/') || /^https?:\/\//i.test(signature);
-      appliedSignatureImage = isImage ? signature : '';
-      appliedTypedSignature = (!isImage && signature) ? signature : '';
-      if (typedSignatureInput) typedSignatureInput.value = appliedTypedSignature;
-      setSignatureLocked(true, true);
-      renderPaperPreview();
-    }
-  }
-
-  async function pollTenantSigningSession() {
-    if (!tenantQrSession) return;
-    try {
-      const data = await callBackend({
-        action: 'getTenantSigningSessionStatus',
-        sessionId: tenantQrSession.id
-      }, 15000);
-      if (data.status === 'complete') {
-        clearTimeout(tenantQrPollTimer);
-        tenantQrPollTimer = null;
-        if (data.record) {
-          updateLocalRecordAfterTenantSigning(tenantQrSession.tab, tenantQrSession.idx, data.record);
-        }
-        tenantQrSession = null;
-        setSignatureLocked(signatureLocked, signatureLocked);
-        if (tenantQrStatus) tenantQrStatus.textContent = 'Tenant signature added to the Google Doc and signed PDF. Both files and the ledger have been updated.';
-        if (tenantQrImageWrap) tenantQrImageWrap.classList.add('hidden');
-        tenantQrUrl?.classList.add('hidden');
-        tenantQrExpiry?.classList.add('hidden');
-        return;
-      }
-      if (data.status === 'expired' || data.status === 'failed') {
-        clearTimeout(tenantQrPollTimer);
-        tenantQrPollTimer = null;
-        tenantQrSession = null;
-        setSignatureLocked(signatureLocked, signatureLocked);
-        if (tenantQrStatus) {
-          tenantQrStatus.textContent = data.status === 'expired'
-            ? 'This QR code has expired. Create a new code if the tenant still needs to sign.'
-            : `The signing update needs staff attention: ${data.lastError || 'check the contract row and linked document before creating another QR.'}`;
-        }
-        return;
-      }
-      if (tenantQrStatus && data.status === 'processing') {
-        tenantQrStatus.textContent = 'Signature received. Updating the contract system…';
-      } else if (tenantQrStatus && data.lastError) {
-        tenantQrStatus.textContent = `The tenant signature has not synced yet: ${data.lastError}`;
-      }
-    } catch (_) {
-      if (tenantQrStatus) tenantQrStatus.textContent = 'Checking signing status… The app will retry automatically.';
-    }
-    tenantQrPollTimer = window.setTimeout(pollTenantSigningSession, 5000);
-  }
-
-  createTenantQrBtn?.addEventListener('click', async () => {
-    if (signatureLocked) {
-      showSignatureLockedPrompt();
-      return;
-    }
-    if (activeMeta.idx < 0) {
-      await notifyUser({
-        type: 'warning',
-        title: 'Save Contract First',
-        message: 'Save this contract to the ledger and generate its document before creating a tenant signing QR.'
-      });
-      return;
-    }
-
-    createTenantQrBtn.disabled = true;
-    createTenantQrBtn.textContent = 'Creating signing QR…';
-    try {
-      if (typeof window.qrcode !== 'function') {
-        throw new Error('The QR generator did not load. Check your internet connection and try again.');
-      }
-      const record = buildUpdatedViewerRecord();
-      const data = await callBackend({
-        action: 'createTenantSigningSession',
-        tab: activeMeta.tab,
-        record
-      });
-      const qr = window.qrcode(0, 'M');
-      qr.addData(data.signingUrl, 'Byte');
-      qr.make();
-      const qrDataUrl = qr.createDataURL(8);
-
-      if (tenantQrPollTimer) clearTimeout(tenantQrPollTimer);
-      tenantQrSession = { id: data.sessionId, tab: activeMeta.tab, idx: activeMeta.idx };
-      if (tenantQrImage) {
-        tenantQrImage.src = qrDataUrl;
-        tenantQrImageWrap?.classList.remove('hidden');
-      }
-      if (tenantQrUrl) {
-        tenantQrUrl.value = data.signingUrl;
-        tenantQrUrl.classList.remove('hidden');
-      }
-      if (tenantQrExpiry) {
-        tenantQrExpiry.textContent = `Expires ${new Date(data.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
-        tenantQrExpiry.classList.remove('hidden');
-      }
-      createTenantQrBtn.disabled = true;
-      createTenantQrBtn.textContent = 'Signing QR Active — Waiting for Tenant';
-      if (tenantQrStatus) {
-        tenantQrStatus.textContent = 'The tenant can scan this QR code from any internet connection; office Wi-Fi is not required.';
-      }
-      tenantQrModal?.classList.remove('hidden');
-      tenantQrModal?.classList.add('flex');
-      pollTenantSigningSession();
-    } catch (error) {
-      await notifyUser({
-        type: 'error',
-        title: 'Could Not Create QR',
-        message: error.message || 'Could not create a tenant signing QR using Google Apps Script.'
-      });
-    } finally {
-      createTenantQrBtn.disabled = signatureLocked || Boolean(tenantQrSession);
-      createTenantQrBtn.textContent = tenantQrSession
-        ? 'Signing QR Active — Waiting for Tenant'
-        : 'Show Optional Tenant Signing QR';
-    }
-  });
-
-  document.getElementById('closeTenantSigningQrBtn')?.addEventListener('click', closeTenantQrModal);
-  document.getElementById('closeTenantSigningQrOkBtn')?.addEventListener('click', closeTenantQrModal);
-  tenantQrModal?.addEventListener('click', (event) => {
-    if (event.target === tenantQrModal) closeTenantQrModal();
-  });
-  document.getElementById('copyTenantSigningQrUrlBtn')?.addEventListener('click', async (event) => {
-    if (!tenantQrUrl?.value) return;
-    try {
-      await navigator.clipboard.writeText(tenantQrUrl.value);
-      event.currentTarget.textContent = 'Copied';
-    } catch (error) {
-      tenantQrUrl.focus();
-      tenantQrUrl.select();
-      if (document.execCommand('copy')) {
-        event.currentTarget.textContent = 'Copied';
-      } else if (tenantQrStatus) {
-        tenantQrStatus.textContent = 'Select and copy the signing link manually.';
-      }
-    }
-  });
-
   saveToRowBtn?.addEventListener('click', async () => {
     const updated = buildUpdatedViewerRecord();
     const targetTab = activeMeta.tab || activeTab;
@@ -1503,10 +1188,6 @@ function initDocViewerController() {
 
     window.dispatchEvent(new CustomEvent('tenantContractSigned', { detail: updated }));
 
-    if (updated.tenantSigned || String(updated.status || '').trim().toLowerCase() === 'signed') {
-      setSignatureLocked(true, true);
-    }
-
     await notifyUser({
       type: 'success',
       title: 'Saved to Row',
@@ -1520,7 +1201,6 @@ function initDocViewerController() {
     const targetIdx = activeMeta.idx;
     window.promptUploadSignedContract(targetTab, targetIdx, (updatedRow, res) => {
       activeRecord = Object.assign({}, updatedRow);
-      setSignatureLocked(Boolean(updatedRow.tenantSigned || String(updatedRow.status || '').trim().toLowerCase() === 'signed' || updatedRow.signedContractUrl));
       const nextPreviewUrl = activeMeta.preferredType === 'pdf'
         ? (updatedRow.pdfUrl || updatedRow.signedContractUrl || updatedRow.docUrl)
         : (updatedRow.docUrl || updatedRow.signedContractUrl || updatedRow.pdfUrl);
@@ -1588,13 +1268,6 @@ function initDocViewerController() {
         renderTabsBar();
         renderTable();
       }
-
-      const signedAfterSync = Boolean(
-        enriched.tenantSigned ||
-        String(res.status || enriched.status || '').trim().toLowerCase() === 'signed' ||
-        enriched.signedContractUrl
-      );
-      setSignatureLocked(signedAfterSync, signedAfterSync);
 
       if (res.pdfUrl && embeddedDocFrame && activeMeta.preferredType === 'pdf') {
         embeddedDocFrame.src = toEmbeddableUrl(res.pdfUrl);

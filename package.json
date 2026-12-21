@@ -2,11 +2,8 @@
   "name": "digital-contract-signing",
   "version": "1.0.0",
   "private": true,
-  "description": "Local static host for the contract staff app; tenant signing runs in Google Apps Script",
+  "description": "Local static host for the contract staff app",
   "engines": {
     "node": ">=18"
-  },
-  "scripts": {
-    "start": "node server.js"
   }
 }
